@@ -1,4 +1,8 @@
+import Sheet from './Sheet'
+import { usePreference, textPreference } from '../hooks/usePreference'
 import { useState, useRef, useCallback } from 'react'
+import Icon from './Icon.jsx'
+import { apiFetch } from '../api'
 import './NzbSearchModal.css'
 
 function formatSize(bytes) {
@@ -20,8 +24,8 @@ function formatAge(pubDate) {
   return `${(days / 365).toFixed(1)}y ago`
 }
 
-export default function NzbSearchModal({ onClose, onToast }) {
-  const [query, setQuery]       = useState('')
+export default function NzbSearchModal({ onClose, onToast, embedded = false, canDownload = true }) {
+  const [query, setQuery]       = usePreference('search.query', '', textPreference)
   const [results, setResults]   = useState(null)
   const [loading, setLoading]   = useState(false)
   const [error, setError]       = useState(null)
@@ -35,7 +39,7 @@ export default function NzbSearchModal({ onClose, onToast }) {
     setError(null)
     setResults(null)
     try {
-      const r = await fetch(`/api/nzbhydra/search?q=${encodeURIComponent(q.trim())}`)
+      const r = await apiFetch(`/api/nzbhydra/search?q=${encodeURIComponent(q.trim())}`)
       const data = await r.json()
       if (!r.ok) throw new Error(data.error || 'Search failed')
       setResults(data)
@@ -46,16 +50,17 @@ export default function NzbSearchModal({ onClose, onToast }) {
     }
   }, [])
 
+  // Enter searches, then lets go of focus so the phone keyboard and its form bar go away (B4).
   function handleKeyDown(e) {
-    if (e.key === 'Enter') search(query)
-    if (e.key === 'Escape') onClose()
+    if (e.key === 'Enter') { search(query); if (!e.nativeEvent.isComposing) e.currentTarget.blur() }
+    if (e.key === 'Escape') onClose?.()
   }
 
   async function handleDownload(result) {
     const key = result.guid
     setSending(s => ({ ...s, [key]: true }))
     try {
-      const r = await fetch('/api/sabnzbd/addurl', {
+      const r = await apiFetch('/api/sabnzbd/addurl', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: result.link, name: result.title }),
@@ -71,21 +76,17 @@ export default function NzbSearchModal({ onClose, onToast }) {
     }
   }
 
-  return (
-    <div className="modal-overlay" onClick={e => e.target === e.currentTarget && onClose()}>
+  const content = (
       <div className="nzb-search-panel">
-        <div className="nzb-search-header">
-          <h2 className="nzb-search-title">🔎 Search NZBHydra</h2>
-          <button className="btn btn-ghost btn-sm" onClick={onClose}>✕</button>
-        </div>
-
         <div className="nzb-search-bar">
           <input
             ref={inputRef}
             className="nzb-search-input"
             type="text"
+            aria-label="Search for something to download"
             placeholder="Search for something to download…"
             value={query}
+            enterKeyHint="search"
             autoFocus
             onChange={e => setQuery(e.target.value)}
             onKeyDown={handleKeyDown}
@@ -102,7 +103,7 @@ export default function NzbSearchModal({ onClose, onToast }) {
         <div className="nzb-search-body">
           {!results && !loading && !error && (
             <div className="nzb-empty">
-              <div className="nzb-empty-icon">🔍</div>
+              <div className="nzb-empty-icon"><Icon name="magnifying-glass" /></div>
               <span>Enter a search term and press Search or Enter</span>
             </div>
           )}
@@ -116,18 +117,19 @@ export default function NzbSearchModal({ onClose, onToast }) {
 
           {error && (
             <div className="nzb-empty">
-              <div className="nzb-empty-icon">⚠️</div>
+              <div className="nzb-empty-icon"><Icon name="warning" /></div>
               <span>{error}</span>
             </div>
           )}
 
           {results && results.length === 0 && (
             <div className="nzb-empty">
-              <div className="nzb-empty-icon">🤷</div>
+              <div className="nzb-empty-icon"><Icon name="question" /></div>
               <span>No results found</span>
             </div>
           )}
 
+          {!canDownload && <p className="text-secondary">Configure SABnzbd in Settings to download results.</p>}
           {results && results.length > 0 && (
             <div className="nzb-results">
               <div className="nzb-results-count text-xs text-muted">
@@ -149,12 +151,12 @@ export default function NzbSearchModal({ onClose, onToast }) {
                       </div>
                     </div>
                     <button
-                      className={`btn btn-sm ${isSent ? 'btn-success' : 'btn-primary'}`}
+                      className={`btn btn-sm ${isSent ? 'btn-secondary' : 'btn-primary'}`}
                       onClick={() => !isSent && handleDownload(r)}
-                      disabled={isSending || isSent}
+                      disabled={!canDownload || isSending || isSent}
                       title={isSent ? 'Added to SABnzbd' : 'Send to SABnzbd'}
                     >
-                      {isSending ? <span className="spinner" /> : isSent ? '✓ Added' : '⬇ Download'}
+                      {isSending ? <span className="spinner" /> : isSent ? <><Icon name="check" /> Added</> : <><Icon name="download-simple" /> Download</>}
                     </button>
                   </div>
                 )
@@ -163,6 +165,6 @@ export default function NzbSearchModal({ onClose, onToast }) {
           )}
         </div>
       </div>
-    </div>
   )
+  return embedded ? content : <Sheet title="Search NZBHydra" onClose={onClose}>{content}</Sheet>
 }

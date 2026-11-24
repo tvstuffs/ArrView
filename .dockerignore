@@ -11,7 +11,17 @@ CLAUDE*.md
 demo
 config.json
 data
+.env
+secrets
+auth.json
+.auth.json.*.tmp
 dist
 .github
 .DS_Store
 *.md
+
+test-results
+playwright-report
+tests
+playwright.config.cjs
+vitest.config.mjs

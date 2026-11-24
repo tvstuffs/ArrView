@@ -17,5 +17,36 @@ services:
     environment:
       PORT: 7777
       CONFIG_DIR: /data
+      # Optional: seed services from Docker instead of the Settings page.
+      # A service is locked (read-only in Settings) only when it has BOTH an
+      # API key and an address. Values are applied on every read and are never
+      # written to config.json. Change them here, then recreate the container:
+      #   docker compose up -d      (no image rebuild is needed)
+      # Host networking means use `localhost` or the host's address, not
+      # compose service names.
+      # ARRVIEW_HOST: localhost                  # or <docker-host-address>; no port/path
+      # ARRVIEW_SONARR_API_KEY: <your-sonarr-api-key>
+      # ARRVIEW_RADARR_API_KEY_FILE: /run/secrets/radarr_api_key
+      # ARRVIEW_SABNZBD_API_KEY: <your-sabnzbd-api-key>
+      # ARRVIEW_NZBHYDRA_API_KEY: <your-nzbhydra-api-key>
+      # ARRVIEW_SONARR_URL: http://<docker-host-address>:8989   # per-service override
+      # Optional password login (off by default; see "Password login" in the README):
+      # ARRVIEW_PASSWORD: <your-password>                       # visible in `docker inspect`; prefer the file form
+      # ARRVIEW_PASSWORD_FILE: /run/secrets/arrview_password    # bind-mount ./secrets/arrview_password
+      # ARRVIEW_AUTH: "off"                                     # recovery switch: turns the login off
+      # ARRVIEW_TRUSTED_PROXIES: 192.0.2.10, 198.51.100.0/24    # reverse proxies whose X-Forwarded-* is believed
+      # ADVERTISE_HOST: arrview                                 # host name to advertise; ".local" is added
+      # ADVERTISE_IP: <host-address>                            # one IPv4 address of this host to advertise
     volumes:
+      # ArrView keeps everything it saves (config.json and auth.json) in /data. You choose where that lives:
+      #   - a folder on your disk: the line below, ./data next to this file; or
+      #   - a named Docker volume: use `- arrview-volume:/data` instead of the line below, and add a top-level
+      #       volumes:
+      #         arrview-volume:
+      #     at the end of this file; or
+      #   - nothing, a disposable volume: delete the line below. The image declares /data as a volume, so Docker
+      #     creates one for the container. It belongs to that one container, so a container created later starts empty.
+      # See "Where ArrView keeps its data" in the README.
       - ./data:/data
+      # For *_API_KEY_FILE secrets (keep ./secrets out of git):
+      # - ./secrets/radarr_api_key:/run/secrets/radarr_api_key:ro

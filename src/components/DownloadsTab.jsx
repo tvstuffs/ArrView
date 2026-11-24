@@ -1,6 +1,11 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useCallback } from 'react'
 import './DownloadsTab.css'
+import { useVisiblePolling } from '../hooks/lifecycle'
+import ConfirmSheet from './ConfirmSheet'
+import { checkedFetch } from '../actions'
+import { apiFetch } from '../api'
 import NzbSearchModal from './NzbSearchModal'
+import Icon from './Icon.jsx'
 
 function formatBytes(mb) {
   if (mb == null) return '—'
@@ -27,11 +32,11 @@ function QueueItem({ slot, onPause, onResume, onDelete }) {
         <div className="queue-item-name truncate" title={slot.filename}>{slot.filename}</div>
         <div className="queue-item-actions">
           {isPaused ? (
-            <button className="btn btn-success btn-sm" onClick={() => onResume(slot.nzo_id)} title="Resume">▶</button>
+            <button className="btn btn-icon" onClick={() => onResume(slot.nzo_id)} aria-label="Resume" title="Resume"><Icon name="play" weight="fill" /></button>
           ) : (
-            <button className="btn btn-secondary btn-sm" onClick={() => onPause(slot.nzo_id)} title="Pause">⏸</button>
+            <button className="btn btn-icon" onClick={() => onPause(slot.nzo_id)} aria-label="Pause" title="Pause"><Icon name="pause" weight="fill" /></button>
           )}
-          <button className="btn btn-danger btn-sm" onClick={() => onDelete(slot.nzo_id)} title="Delete">✕</button>
+          <button className="btn btn-icon btn-icon-danger" onClick={() => onDelete(slot.nzo_id)} aria-label="Delete" title="Delete"><Icon name="x" /></button>
         </div>
       </div>
 
@@ -46,8 +51,8 @@ function QueueItem({ slot, onPause, onResume, onDelete }) {
 
       <div className="progress-bar">
         <div
-          className="progress-fill"
-          style={{ width: `${pct}%`, background: isPaused ? 'var(--warning)' : undefined }}
+          className={`progress-fill ${isPaused ? 'is-attn' : ''}`}
+          style={{ width: `${pct}%` }}
         />
       </div>
       <div className="queue-item-pct text-xs text-muted">{pct}%</div>
@@ -63,28 +68,32 @@ function HistoryItem({ item }) {
     <div className="history-item">
       <div className="truncate" style={{flex:1}} title={item.name}>{item.name}</div>
       <span className={`badge badge-${statusClass} text-xs`}>{item.status}</span>
-      <span className="text-xs text-muted">{formatBytes(item.mb)}</span>
+      <span className="text-xs text-muted">{formatBytes(item.bytes != null ? Number(item.bytes) / (1024 * 1024) : item.mb)}</span>
     </div>
   )
 }
 
-export default function DownloadsTab({ onToast }) {
+export default function DownloadsTab({ onToast, canSearch = true }) {
+  const [historyLimit, setHistoryLimit] = useState(15)
+  const [historyTotal, setHistoryTotal] = useState(null)
   const [queue, setQueue] = useState(null)
   const [history, setHistory] = useState(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
-  const [countdown, setCountdown] = useState(10)
+  const [removeSlot, setRemoveSlot] = useState(null)
   const [showSearch, setShowSearch] = useState(false)
 
   const fetchData = useCallback(async () => {
     try {
       const [qRes, hRes] = await Promise.all([
-        fetch('/api/sabnzbd/queue'),
-        fetch('/api/sabnzbd/history'),
+        apiFetch('/api/sabnzbd/queue'),
+        apiFetch(`/api/sabnzbd/history?limit=${historyLimit}`),
       ])
       if (!qRes.ok) throw new Error((await qRes.json()).error)
       const qData = await qRes.json()
-      const hData = hRes.ok ? await hRes.json() : null
+      if (!hRes.ok) throw new Error('Could not load download history')
+      const hData = await hRes.json()
+      setHistoryTotal(Number.isFinite(Number(hData?.history?.noofslots)) ? Number(hData.history.noofslots) : null)
       setQueue(qData.queue)
       setHistory(hData?.history?.slots || [])
       setError(null)
@@ -92,20 +101,14 @@ export default function DownloadsTab({ onToast }) {
       setError(e.message)
     } finally {
       setLoading(false)
-      setCountdown(10)
     }
-  }, [])
+  }, [historyLimit])
 
-  useEffect(() => {
-    fetchData()
-    const dataInterval = setInterval(fetchData, 10000)
-    const cdInterval = setInterval(() => setCountdown(c => c > 0 ? c - 1 : 10), 1000)
-    return () => { clearInterval(dataInterval); clearInterval(cdInterval) }
-  }, [fetchData])
+  useVisiblePolling(fetchData, queue?.status === 'Downloading' ? 2000 : 10000, true, historyLimit)
 
   async function postAction(mode, nzo_id) {
     try {
-      const r = await fetch('/api/sabnzbd/action', {
+      const r = await apiFetch('/api/sabnzbd/action', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ mode, nzo_id }),
@@ -123,19 +126,10 @@ export default function DownloadsTab({ onToast }) {
   async function handlePause(id) { await postAction('pause', id) }
   async function handleResume(id) { await postAction('resume', id) }
   async function handleDelete(id) {
-    try {
-      const r = await fetch('/api/sabnzbd/action', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode: 'queue', name: 'delete', value: id }),
-      })
-      const data = await r.json()
-      if (data.error) throw new Error(data.error)
-      onToast('Item removed from queue', 'info')
-      fetchData()
-    } catch (e) {
-      onToast(`Error: ${e.message}`, 'error')
-    }
+    await checkedFetch('/api/sabnzbd/action', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'queue', name: 'delete', value: id }) })
+    onToast('Item removed from the SABnzbd queue', 'info')
+    fetchData()
   }
 
   if (loading) {
@@ -150,7 +144,7 @@ export default function DownloadsTab({ onToast }) {
   if (error) {
     return (
       <div className="empty-state">
-        <div className="empty-state-icon">⚠️</div>
+        <div className="empty-state-icon"><Icon name="warning" /></div>
         <strong>Cannot reach SABnzbd</strong>
         <p className="text-sm text-muted">{error}</p>
         <button className="btn btn-secondary mt-4" onClick={fetchData}>Retry</button>
@@ -165,6 +159,9 @@ export default function DownloadsTab({ onToast }) {
 
   return (
     <div className="downloads-tab">
+      {removeSlot && <ConfirmSheet title="Remove download?" description={`Remove “${removeSlot.filename}” from the SABnzbd queue. This does not remove it from Sonarr or Radarr.`}
+        actions={[{ label: 'Remove from SABnzbd Queue', run: () => handleDelete(removeSlot.nzo_id) }]}
+        onClose={() => setRemoveSlot(null)} />}
       {showSearch && (
         <NzbSearchModal onClose={() => setShowSearch(false)} onToast={onToast} />
       )}
@@ -172,31 +169,31 @@ export default function DownloadsTab({ onToast }) {
       {/* Queue stats bar */}
       <div className="queue-statsbar card">
         <div className="stat-group">
-          <span className="stat-label">Status</span>
-          <span className={`badge ${isDownloading ? 'badge-success' : 'badge-muted'}`}>
-            {queue?.status || 'Unknown'}
+          <span className={`badge ${isDownloading ? 'badge-live' : 'badge-muted'}`}>
+            {isDownloading && <span className="live-dot" aria-hidden="true" />}{queue?.status || 'Unknown'}
           </span>
+          <span className="stat-label">Status <span className="badge badge-live" title="Refreshes every 2 seconds downloading; every 10 seconds idle">Live</span></span>
         </div>
         <div className="stat-group">
-          <span className="stat-label">Speed</span>
           <span className="stat-value">{isDownloading ? speed : '—'}</span>
+          <span className="stat-label">Speed</span>
         </div>
         <div className="stat-group">
-          <span className="stat-label">Remaining</span>
           <span className="stat-value">{eta || '—'}</span>
+          <span className="stat-label">Remaining</span>
         </div>
         <div className="stat-group">
-          <span className="stat-label">Items</span>
           <span className="stat-value">{slots.length}</span>
+          <span className="stat-label">Items</span>
         </div>
         <div className="statsbar-actions ml-auto">
-          <button className="btn btn-primary btn-sm" onClick={() => setShowSearch(true)}>🔎 Search NZBs</button>
+          {canSearch && <button className="btn btn-primary btn-sm" onClick={() => setShowSearch(true)}><Icon name="magnifying-glass" /> Search NZBs</button>}
           {isDownloading
-            ? <button className="btn btn-secondary btn-sm" onClick={handlePauseAll}>⏸ Pause All</button>
-            : <button className="btn btn-success btn-sm" onClick={handleResumeAll}>▶ Resume All</button>
+            ? <button className="btn btn-secondary btn-sm" onClick={handlePauseAll}><Icon name="pause" weight="fill" /> Pause All</button>
+            : <button className="btn btn-secondary btn-sm" onClick={handleResumeAll}><Icon name="play" weight="fill" /> Resume All</button>
           }
-          <button className="btn btn-ghost btn-sm" onClick={fetchData} title={`Refreshes in ${countdown}s`}>
-            🔄 {countdown}s
+          <button className="btn btn-ghost btn-sm" onClick={fetchData} aria-label="Refresh downloads" title="Refresh downloads">
+            <Icon name="arrows-clockwise" /> Refresh
           </button>
         </div>
       </div>
@@ -206,7 +203,7 @@ export default function DownloadsTab({ onToast }) {
         <h2 className="section-title">Queue ({slots.length})</h2>
         {slots.length === 0 ? (
           <div className="empty-state" style={{padding:'32px'}}>
-            <div className="empty-state-icon">✅</div>
+            <div className="empty-state-icon"><Icon name="check" /></div>
             <span>Queue is empty</span>
           </div>
         ) : (
@@ -217,7 +214,7 @@ export default function DownloadsTab({ onToast }) {
                 slot={slot}
                 onPause={handlePause}
                 onResume={handleResume}
-                onDelete={handleDelete}
+                onDelete={() => setRemoveSlot(slot)}
               />
             ))}
           </div>
@@ -236,6 +233,7 @@ export default function DownloadsTab({ onToast }) {
               </div>
             ))}
           </div>
+          {historyLimit < 1000 && (historyTotal != null ? history.length < historyTotal : history.length >= historyLimit) && <button className="btn btn-secondary" onClick={() => setHistoryLimit(limit => Math.min(1000, limit + 15))}>Load more</button>}
         </section>
       )}
     </div>
