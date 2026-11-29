@@ -288,6 +288,23 @@ for (const [width, phone] of [[1280, false], [402, true]]) {
     await expect(page.getByRole('link', { name: 'Open Sonarr', exact: true })).toHaveAttribute('href', saved.sonarr.url.replace(/\/+$/, ''))
   })
 }
+// Settings ends with a Help and community card whose link opens the ArrView Discord in a new tab. The test does not follow
+// the link: it leads off this machine.
+for (const width of [1280, 402]) {
+  test(`Settings: Help and community links to the ArrView Discord in a new tab, and fits (${width}px)`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    await open(page, '/settings')
+    const help = page.getByRole('region', { name: 'Help and community' })
+    await expect(help.getByText('Questions, ideas or something not working? Ask in the ArrView Discord.')).toBeVisible()
+    const link = help.getByRole('link', { name: 'Join the ArrView Discord', exact: true })
+    await expect(link).toHaveAttribute('href', /^https:\/\/discord\.gg\/[A-Za-z0-9-]+$/)
+    await expect(link).toHaveAttribute('target', '_blank')
+    await expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+    await link.scrollIntoViewIfNeeded()
+    await expect(link).toBeInViewport()
+    expect(await fits(page), 'settings').toBe(true)
+  })
+}
 
 test('show page actions: Search Missing, Monitored, Open in Sonarr, More sheet with Cancel making no request (criterion 18)', async ({ page, request }) => {
   await open(page, '/shows/1')

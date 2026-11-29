@@ -1,5 +1,229 @@
 # ArrView server development changelog
 
+## 2.0 — The public release: version 2.0, and the documentation rewritten for the people who run ArrView
+
+- **Version 2.0.** `APP_VERSION` is `2.0`. It builds on 1.9A24, which had already gone out as `latest` under its own
+  label (release commit `11641d8`), with the documentation below, two changes in the web app (Recent History names the
+  episode, and Settings links to the ArrView Discord) and two rounds of server hardening below. No new route,
+  capability, config key or file format, and no `package.json` or Dockerfile change; the production dependencies were
+  refreshed in `package-lock.json` only, within their major versions. Requests the web app never sends are now refused
+  with 400.
+- **Downloads: Recent History names the episode** (the maintainer, 2026-11-27: "the coming up includes the episode name").
+  - A finished episode reads "S2 E6 · <episode title>", as the queue and Coming up do. With nothing downloading, the
+    hero names it the way the queue's hero does: "Season 2, Episode 6 · <episode title>".
+  - The title comes from the show's episode list in Sonarr, through the route the show pages use
+    (`GET /api/sonarr/series/:id/episodes`). The page fetches each show's list once, while a row on screen or the hero
+    needs it, two at a time, and only when Sonarr is set up; rows further down are fetched after Load more shows them.
+    Only the season, the number and the title of each episode are kept.
+  - Until the list arrives, or when it cannot be read, a row reads "S2 E6" as before; a list that could not be read
+    is tried again after two minutes, and a list that lacks an episode a row needs (a page left open while a season is
+    announced) is read again after ten.
+  - A release of several episodes (`S01E01E02`, `S01E01-E02`, `S01E01-02`) reads "S1 · Episodes 1–2", as the queue
+    does; it read "S1 E1" before, and no single title would be right for it.
+  - Season packs, movies and items ArrView cannot match read as before. Classic is unchanged: its history shows the
+    release name.
+- **Settings: Help and community** (the maintainer, 2026-11-29: "do it now, keep the v2.0 release numbering").
+  - A card after Add to Home Screen, above Save, reads "Questions, ideas or something not working? Ask in the ArrView
+    Discord." and links to the ArrView Discord in a new tab. Settings shows it in Modern and Classic, and so does the
+    first run.
+  - The invite is kept in one place, `src/community.js`. The README links to the same invite at the top, in
+    Troubleshooting and in its new Help and community section, and `docs/DEVELOPMENT.md` in its introduction; a test
+    fails when any of them differs from the app's.
+- **Server hardening from two outside code reviews** (factory job 012, decisions D93 to D97, 2026-11-24 and 2026-11-27):
+  - **One request can no longer end the server.** The SABnzbd history route checks its `limit` as text before using it,
+    every route's unexpected error is answered with a plain `500 {"error":"Internal error"}` and one log line, and a
+    rejection nobody handled is logged instead of stopping the process.
+  - **Only numbers in the ids passed on to Sonarr and Radarr.** Every id that goes into an upstream address is 1 to 10
+    digits, or the request is refused with 400 `Invalid id` before anything is sent; query values passed on must be
+    single values (400 `Invalid query`).
+  - **Only the commands the web app sends.** The Sonarr and Radarr command routes and the SABnzbd action route pass on
+    only the searches and queue actions the web app uses, rebuilt from their own fields, with one SABnzbd item at a time;
+    anything else is refused with 400 and never reaches the app.
+  - **Redirects stay on the same host name.** When an app answers with a redirect, ArrView follows it only to the same
+    host name and never from https to http, so a stored key is never sent to another address; the Test and the pages say
+    the service redirected to another address.
+  - **Webhooks stay open, and are bounded.** A malformed event is now refused with 400 (before, it was answered 200 and
+    ignored); each app refreshes the open pages at most once a second, with the events of that second merged; an event
+    carries at most 200 episode ids; titles lose their control characters; and the webhook log line is limited to one a
+    second.
+  - **The Vite dev server does not serve the data files.** `npm run dev` refuses `config.json`, `auth.json` and their
+    temporary files, as well as Vite's own defaults.
+  - **Tests:** server 365/365 (314 at 2.0), web (vitest) 625/625 (625), e2e 298/298 and 22 skipped in Microsoft Edge
+    on macOS (298 and 22). Existing assertions changed because malformed webhook events are now refused: two in
+    `webhook-activity.test.js`, two in `config-api.test.js`, two request bodies in `auth-gate.test.js`, and one in
+    `tests/e2e/webhooks.spec.cjs`.
+- **Server hardening, second round** (factory job 013, decisions D98, D99 and D102, 2026-11-27):
+  - **Production dependencies refreshed.** `npm audit fix --omit=dev` moved axios, body-parser, express, follow-redirects,
+    form-data, proxy-addr, qs and shell-quote to fixed releases in `package-lock.json` only (no `package.json` change, no
+    major version), and `npm audit --omit=dev` now reports no known vulnerability.
+  - **Release grabs carry only what the grab needs.** The Sonarr and Radarr grab routes send the release's `guid`, its
+    `indexerId` and the app's own ids, drop every other field and any app id that is not an id (D102), and refuse a grab
+    without a valid `guid` and `indexerId` with 400 `Invalid release`.
+  - **Monitor routes carry only ids and the flag.** The episode and movie monitor routes send only the id list and the
+    `monitored` flag, drop every other field, and refuse anything else with 400 `Invalid monitor request`.
+  - **Adds carry the fields an add needs.** Adding a show or a movie sends only the add fields, leaves the rest of the
+    lookup answer for the app to fill from its own metadata, drops an optional setting whose value is outside its rule
+    (D102; for seasons, only the invalid entries), and refuses an add missing a valid required field with 400
+    `Invalid add request`. A movie added from ArrView now gets Radarr's default minimum availability, Released, instead
+    of the lookup's placeholder.
+  - **SABnzbd add-by-URL takes only links ArrView handed out.** Sending a result to SABnzbd works only for a link an
+    ArrView search returned in the last 24 hours; links are kept in memory, so after a restart the user searches again.
+  - **Search terms are bounded.** The search text, season, episode, year and category values passed on to NZBHydra, Sonarr
+    and Radarr have length and character limits, and anything outside them is refused with 400 `Invalid query`.
+  - **Tests:** server 407 (365 in the 2.0 entry, plus 42 new), web 636 (unchanged), Edge e2e 298 passed and 22 skipped
+    (unchanged; the e2e lookup fixture now carries `minimumAvailability: 'tba'` and `languageProfileId: 0`). The baseline
+    is the 2.0 entry's counts, not a measured run.
+- **The README is rewritten for the people who run ArrView.** It now covers:
+  - what ArrView is, with screenshots, and what is new since 1.05, with a note on upgrading from it;
+  - a quick start with Compose and with `docker run`, and the first run;
+  - a configuration reference:
+    - every environment variable, each with its default, its meaning and an example;
+    - the container settings;
+    - a complete Compose example and a `docker run` example;
+  - updating, and the image tags;
+  - the features as they are now;
+  - the existing sections, kept and tightened: data, Docker configuration, the password login, webhooks, the iPhone app
+    and auto-discovery, HTTPS and the Home Screen app;
+  - troubleshooting;
+  - help and community: where to ask, the ArrView Discord.
+- **Moved out of the README, unchanged in substance:**
+  - [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md): running from source, the tests, the image, the version label, the
+    icons, the repositories and channels, promotion, and the release checklist;
+  - [docs/API.md](docs/API.md): identify and capabilities, health, ping, the request rules, configuration, a route
+    index, and the detailed route sections (calendars, queues, recent imports, stills, season monitoring with
+    `fromSeason`, webhooks).
+- **Corrected on the way:**
+  - The Modern layout's navigation runs along the top. The old note said a sidebar from 1024 pixels, which is the Classic
+    layout's.
+  - The "what's new" list leaves out webhook receiving and arm64 images, because 1.05 already had both.
+  - The rollback warning names 1.05 too, because 1.05 has no login either.
+- **Screenshots** in `docs/screenshots/`: eight JPEGs, 1.7 MB in total. `downloads.jpg` was taken again after the
+  history change, so its Recent History names the episodes.
+  - The library is a demo, not anyone's. Real Sonarr 4.0.20.3014 and Radarr 6.4.4.10685 supplied the metadata for 18
+    well-known shows and 18 movies; the download state (files, queue, history) is staged.
+  - They were taken in Edge, at 1280 × 800 at 2x and at 390 × 844 at 3x.
+- **Publishing:**
+  - `publish-ghcr.yml` ignores pushes that change only `*.md` files and `docs/`, so a documentation update no longer
+    rebuilds `dev` or `latest`. Tag pushes always publish, because GitHub does not apply path filters to tags.
+  - `test.yml` still runs on every push.
+  - `.dockerignore` leaves out `docs/`.
+- **Tests:** server 408/408 (407 before the Discord link, 365 before the second hardening round, 314 before the first,
+  310 at 1.9A24), web (vitest) 639/639 (636 before the Discord link, 625 before the history change), e2e 300 passed and
+  22 skipped (298 before the Discord link) in Microsoft Edge on macOS (CI repeats them in real Chromium). Each
+  hardening round's own tests are listed in its group above; the second round's were also run on a fresh install of
+  its lockfile, with the same counts.
+  - New for the history change:
+    - `tests/web/downloads.test.js`, 3 tests: one episode named once its list has it, in the row and the hero, and
+      "S2 E6" until then, or for an episode the list lacks or an empty title; a release of several episodes; season
+      packs, movies and unmatched items unchanged.
+    - `tests/web/series-episodes.test.jsx`, 5 tests of the hook: one request per show; two at a time; nothing without
+      Sonarr or for a malformed row; a retry after two minutes, not before; a fresh read after ten minutes for a list
+      that lacks an episode, and none for a complete list.
+    - `tests/web/modern-downloads.test.jsx`, 3 tests: the rows and the hero named, one request per show, none for a
+      show not on screen until Load more; "S1 E4" kept when the list cannot be read, with one request; no request
+      without Sonarr (a control: it passes on the old code too).
+  - Changed for the history change: the idle-hero test (`modern-downloads.test.jsx`) expected "S2 E5" and now expects
+    "Season 2, Episode 5 · Fixture episode"; the season-pack match in `downloads.test.js` gains `lastNumber: null`;
+    the e2e idle test expected "S1 E1" and now checks the hero and the history row with the episode title.
+  - **Failing first** for the history change, on `4bc9d46` with the new tests: 7 web tests failed and the hook's test
+    file could not load (no hook); the control passed; the e2e idle test failed on the old build.
+  - New for the Discord link:
+    - `tests/web/community-help.test.jsx`, 3 tests: Settings with a Back button (Modern and Classic) and the first run
+      each show the card after Add to Home Screen and above Save, with its link in a new tab; the link is the invite
+      in `src/community.js`.
+    - `tests/docs.test.js`, 1 test: every Discord invite in the README, `docs/` and this changelog is the one in
+      `src/community.js`, and the README has at least three.
+    - `tests/e2e/modern.spec.cjs`, 1 test at 1280 and 402 pixels: the card's text and link in Modern Settings, the link
+      in a new tab and on screen, and nothing scrolling sideways. It does not follow the link off the machine.
+  - **Failing first** for the Discord link, on `1083a6c` with the new tests: the web test file could not load (no
+    `src/community.js`), and without its third test the other two failed (no Help and community card); the docs test
+    failed; the e2e test failed at both widths on the old build.
+  - The existing Classic touch check in `mobile.spec.cjs` caught the first build: at 305 and 466 pixels the link was
+    21 px tall. Those are the widths where that test takes a full-page screenshot, and in Edge a full-page screenshot
+    ends the touch emulation's `pointer: coarse`, which the first build's 44 px rule needed. The card now uses
+    `responsive.css`'s touch rule (a coarse pointer, or a window under 640 pixels).
+  - New: `tests/docs.test.js`, 4 tests:
+    - every environment variable the server reads (12 found) has a row in the README's reference, with a default, a
+      meaning and an example;
+    - every relative link and image in the README and `docs/` exists;
+    - every in-page link leads to a heading that exists;
+    - the README shows every file in `docs/screenshots/`, each with a description.
+  - Changed: `tests/auth-docs.test.js` accepts the password and data sections as top-level headings; their anchors are
+    unchanged.
+  - **Failing first,** on the 1.9A24 README:
+    - the variables test failed (no reference);
+    - the screenshots test failed (none shown);
+    - the link and anchor tests passed on both READMEs, and failed when one link and one anchor were broken on purpose.
+- **Checked:**
+  - The second hardening round against real Sonarr 4.0.20.3014, Radarr 6.4.4.10685 and SABnzbd 5.1.3 in containers on
+    loopback, with a stand-in indexer, driving ArrView with the web app's own request bodies:
+    - adding two shows and two movies from real lookup answers works, and Radarr stores the movies' minimum
+      availability as Released (the round's first build refused every movie add, which is what its rework fixed);
+    - both monitor routes change the flag in the app;
+    - a grab of a real release object reaches SABnzbd, and Sonarr's and Radarr's own queues tie it to the right
+      episode and movie;
+    - a searched download link is sent to SABnzbd, and a link that no search returned is refused;
+    - `npm audit --omit=dev` reports no known vulnerability on a fresh install.
+  - Both Compose examples pass `docker-compose config`.
+  - The complete example was run as written on the published image, in a container on loopback with throwaway
+    secret files. All four apps were set from Docker, the login was on from the password file, the proxy entry was
+    trusted, and Bonjour advertised `arrview.local` at the example address (inside the VM, not on a LAN).
+  - The README and both docs pages were rendered with GitHub's Markdown renderer, and every image loaded.
+  - The Discord invite resolves to the ArrView server in Discord's public invite lookup. Modern Settings with the new
+    card was looked at in Edge at 1280 × 800 and 390 × 844: the card matches Add to Home Screen above it, the link is
+    44 px tall on the phone, and nothing scrolls sideways.
+- **Not verified:**
+  - GitHub's own page for the repository, until it is pushed;
+  - the history titles against a real SABnzbd history and Sonarr together: the rows were checked with real Sonarr
+    metadata behind a stand-in SABnzbd (the demo library behind the screenshots, in Edge at 1280 × 800 and 390 × 844: the rows read
+    "S2 E10 · Cold Harbor", "S2 E12 · Jedha, Kyber, Erso" and "S5 E8 · The Original Beef of Chicagoland", the idle hero
+    "Season 2, Episode 10 · Cold Harbor", with one request per show on screen, three wide and two on the phone, and
+    nothing scrolling sideways);
+  - daily and anime releases, which ArrView does not match (unchanged);
+  - for the second hardening round: Sonarr 3 or other Radarr versions, whose lookup answers may carry other values; a
+    daily show's lookup; a real NZBHydra (a stand-in indexer and a stand-in SABnzbd served the direct-send check);
+  - for the server hardening: real Grab, Download, Upgrade, Rename and EpisodeFileDelete webhook bodies (Test,
+    SeriesAdd, SeriesDelete, MovieAdded and MovieDelete were sent by real Sonarr 4 and Radarr 6); a redirect over a
+    real https hop or a real forward proxy; SABnzbd versions other than 5.1.3; the iPhone and iPad app in ArrView
+    server mode, which may send a command or queue action the server now refuses (the apps are fitted to 2.0
+    afterwards, by decision);
+  - the `docker run` examples as written;
+  - the iPhone app against 2.0 on a device (its calls were checked against the routes in the source);
+  - the Discord link in Classic in a browser (Classic shows the same Settings page, checked in the web tests), and
+    from the Home Screen app on a phone, where it may open the Discord app or the browser.
+- **Human test plan** (after the release is published):
+  1. On GitHub, open [tvstuffs/ArrView](https://github.com/tvstuffs/ArrView):
+     - the page shows the logo, the screenshots and the contents list;
+     - the contents links jump to their sections;
+     - the tables render, and the links to `docs/API.md` and `docs/DEVELOPMENT.md` open;
+     - "Join the ArrView Discord" at the top, "Still stuck?" in Troubleshooting and the Help and community section
+       open the ArrView Discord invite.
+  2. Update your container and check that Settings ends with "ArrView v2.0", and that the Help and community card
+     above Save opens the ArrView Discord in a new tab, leaving Settings open.
+  3. Downloads → Recent History: a finished episode reads "S2 E6 · <episode title>", like the queue and Coming up.
+     With nothing downloading, the top card reads "Season 2, Episode 6 · <episode title>". Movies, season packs and
+     releases ArrView does not recognise read as before; on a phone, a long title wraps and nothing scrolls sideways.
+  4. The server hardening, on your own apps (login off, then on, for a to c):
+     a. Settings: Test on all four apps, with the stored key and with a typed one: each says Connected. Behind a
+        reverse proxy that redirects http to https or `/sonarr` to `/sonarr/` on the same host name: still Connected.
+     b. Shows, a show with seasons, Movies and a movie load, with no 400 in the browser's network tab.
+     c. Series, season, one-episode and movie searches start in Sonarr or Radarr, and "Download All Missing" works
+        on your largest library.
+     d. Downloads: Pause All, Resume All, and pausing, resuming and removing one queued item all work.
+     e. A release search and a grab, for an episode and a movie, and an NZB search, work as before.
+     f. Press Test on ArrView's webhook in Sonarr: Settings shows the test message received, and nothing refreshes.
+        After a real import, the open page refreshes once, and Sonarr's and Radarr's logs show no 400 from ArrView.
+  5. The second hardening round, on your own apps:
+     a. Add a movie and a show from ArrView: both are added, and the movie's minimum availability in Radarr reads
+        Released.
+     b. Grab a release for an episode and for a movie: each appears in SABnzbd, and in Sonarr's or Radarr's activity
+        against the right episode or movie.
+     c. Send an NZB search result to SABnzbd: it is queued. After restarting the container, sending a result from a
+        page opened before the restart says "That download link did not come from an ArrView search", and works
+        after searching again.
+     d. Delete an episode's file with unmonitoring, and turn a movie's monitoring off and on: Sonarr and Radarr follow.
+  6. Optional: on a spare machine, follow Quick start from the README as a new user would, and say where it is unclear.
+
 ## 1.9A24 (unreleased) — Shows: "Monitor latest season only" for a continuing show
 
 - **Version 1.9A24.** One feature on top of 1.9A23, from the maintainer's test round (R3.6, decision D79): a continuing show can

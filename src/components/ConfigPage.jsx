@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, useRef } from 'react'
 import './ConfigPage.css'
 import InstallHelp from './InstallHelp.jsx'
+import CommunityHelp from './CommunityHelp.jsx'
 import DiscoveryNotice from './DiscoveryNotice.jsx'
 import WebhookSettings from './WebhookSettings.jsx'
 import SecurityCard from './SecurityCard.jsx'
@@ -388,6 +389,8 @@ export default function ConfigPage({ initialConfig = {}, onSave, onBack, layout,
           sonarr={savedService('sonarr')} radarr={savedService('radarr')} activity={webhookActivity} />
 
         <InstallHelp />
+
+        <CommunityHelp />
 
         {error && <div className="error-banner">{error}</div>}
 

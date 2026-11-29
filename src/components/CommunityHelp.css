@@ -1,0 +1,7 @@
+.community-help { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.community-help h2 { font-size: 18px; }
+.community-help p { overflow-wrap: anywhere; }
+.community-help a { display: inline-flex; align-items: center; gap: 6px; color: var(--text-2); text-decoration: underline; text-underline-offset: 2px; }
+.community-help a:hover, .community-help a:focus-visible { color: var(--text); }
+/* Touch size as responsive.css sets it: a coarse pointer, or a phone-width window. */
+@media (pointer: coarse), (max-width: 639px) { .community-help a { min-height: 44px; } }
