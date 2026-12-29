@@ -13,7 +13,9 @@ import { useSeries } from './LibraryProvider.jsx'
 import { useDownloads, useDownloadNeeds } from '../../hooks/useDownloads.jsx'
 import { useMediaActions } from '../../hooks/useMediaActions'
 import { useVisiblePolling, useServerEvents } from '../../hooks/lifecycle'
+import { readSource, tagSource } from '../../source'
 import { serviceHref } from '../../serviceLinks'
+import { finaleLabel } from '../../finale'
 import { artUrl, completenessTone, episodeState, mainSeasonCounts, seasonMonitoring, seasonSearchPlan, showMonitoring, unmonitoredMissing } from '../../media'
 
 const capitalise = text => text ? text.charAt(0).toUpperCase() + text.slice(1) : ''
@@ -23,13 +25,14 @@ function EpisodeItem({ ep, fanart, live, onSearch, onInteractive, onDelete }) {
   const state = episodeState(ep)
   const date = ep.airDateUtc ? new Date(ep.airDateUtc).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : null
   const meta = [`Episode ${ep.episodeNumber}`, date, state === 'missing' && !live ? 'Missing' : state === 'upcoming' ? 'Upcoming' : null].filter(Boolean)
+  const finale = finaleLabel(ep.finaleType)
   return <li className={`m-ep is-${state}`} data-m-anchor={`episode:${ep.id}`}>
     <div className="m-still">
       <ArtImage srcs={[artUrl(ep, 'screenshot', 'still'), fanart]} className="m-art-still" width="320" height="180" icon="television-simple" />
       {ep.runtime > 0 && <span className="m-runtime">{ep.runtime}m</span>}
     </div>
     <div className="m-ep-body">
-      <h3>{ep.title}</h3>
+      <h3>{ep.title}{finale && <> <span className="m-finale">{finale}</span></>}</h3>
       <p className="m-ep-meta">{meta.map((part, index) => <span key={part} className={part === 'Missing' ? 'm-attn' : undefined}>{index > 0 ? ' · ' : ''}{part}</span>)}</p>
       {ep.overview && <p className="m-ep-overview">{ep.overview}</p>}
     </div>
@@ -37,6 +40,8 @@ function EpisodeItem({ ep, fanart, live, onSearch, onInteractive, onDelete }) {
       {live && <EpisodeLive item={live} />}
       {state === 'downloaded' && <>
         <span className="m-ok"><Icon name="check" />Downloaded</span>
+        <button className="btn btn-secondary btn-sm" onClick={() => onSearch(ep.id)}><Icon name="arrows-clockwise" /> Search</button>
+        <button className="btn btn-icon" aria-label="Interactive search — pick a release manually" title="Interactive search — pick a release manually" onClick={() => onInteractive(ep)}><Icon name="magnifying-glass" /></button>
         <button className="btn btn-icon btn-icon-danger" aria-label={`Delete and unmonitor ${ep.title}`} title="Delete from disk and unmonitor" onClick={() => onDelete(ep)}><Icon name="trash" /></button>
       </>}
       {state === 'missing' && !live && <>
@@ -61,8 +66,9 @@ function ShowDetail({ show, phone, onToast, config, refresh }) {
 
   const fetchEpisodes = useCallback(async () => {
     try {
-      const data = await (await apiFetch(`/api/sonarr/series/${show.id}/episodes`)).json()
-      setEpisodes(Array.isArray(data) ? data : [])
+      const r = await apiFetch(`/api/sonarr/series/${show.id}/episodes`)
+      const data = await r.json()
+      setEpisodes(Array.isArray(data) ? tagSource(data, readSource(r)) : [])
     } catch { setEpisodes(prev => prev ?? []) }
   }, [show.id])
   useVisiblePolling(fetchEpisodes, 15000)
@@ -89,8 +95,9 @@ function ShowDetail({ show, phone, onToast, config, refresh }) {
   const monitoring = seasonMonitoring((show.seasons || []).find(entry => entry.seasonNumber === season), eps)
 
   async function searchMissing() { setSearching(true); try { await actions.searchSeries(show) } finally { setSearching(false) } }
-  async function removeSeries(deleteFiles) { await actions.removeSeries(show, deleteFiles); goToShows() }
-  async function deleteSeasonFiles(sn) { try { await actions.deleteSeasonFiles(sn, episodes) } finally { await fetchEpisodes() } }
+  // The sheets pass what they captured when they opened (D212).
+  async function removeSeries(heldShow, deleteFiles) { await actions.removeSeries(heldShow, deleteFiles); goToShows() }
+  async function deleteSeasonFiles(sn, seasonEpisodes, seasonShow) { try { await actions.deleteSeasonFiles(sn, seasonEpisodes, seasonShow) } finally { await fetchEpisodes() } }
   // The episodes carry the new flags and the series its new counts.
   const seasonChanged = () => Promise.all([fetchEpisodes(), refresh()])
 
@@ -161,9 +168,9 @@ function ShowDetail({ show, phone, onToast, config, refresh }) {
     {interactiveEp && <EpisodeSearchModal episode={interactiveEp} seriesTitle={show.title} nzbhydraUrl={config.nzbhydra?.url}
       onClose={() => setInteractiveEp(null)} onToast={onToast} />}
     {confirmRemove && <RemoveSeriesSheet show={show} onRemove={removeSeries} onClose={() => setConfirmRemove(false)} />}
-    {confirmSeason !== null && <SeasonDeleteSheet show={show} season={confirmSeason} onDelete={deleteSeasonFiles}
+    {confirmSeason !== null && <SeasonDeleteSheet show={show} season={confirmSeason} episodes={episodes} onDelete={deleteSeasonFiles}
       onClose={() => { setConfirmSeason(null); fetchEpisodes() }} />}
-    {confirmEpisode && <EpisodeDeleteSheet ep={confirmEpisode} onDelete={async () => { await actions.deleteEpisode(confirmEpisode); fetchEpisodes() }}
+    {confirmEpisode && <EpisodeDeleteSheet ep={confirmEpisode} episodes={episodes} onDelete={async (held, sharing) => { await actions.deleteEpisode(held, sharing); fetchEpisodes() }}
       onClose={() => { setConfirmEpisode(null); fetchEpisodes() }} />}
   </article>
 }

@@ -128,6 +128,8 @@
 .tile-art:focus-within .tile-actions { opacity: 1; pointer-events: auto; }
 .tile-download { width: 100%; justify-content: center; background: var(--attn); color: var(--canvas); border-color: var(--attn); }
 .tile-download:hover:not(:disabled) { background: #ffd05a; }
+/* D218: Search takes Download's place on a movie without Download, in the secondary colours. */
+.tile-search { width: 100%; justify-content: center; }
 .tile-actions-row { display: flex; justify-content: space-between; gap: 2px; }
 .tile-actions .btn-icon { color: var(--text); }
 

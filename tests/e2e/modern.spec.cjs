@@ -476,7 +476,9 @@ async function walk(page, count) {
 }
 const mainFocusables = page => page.locator('main').locator('a[href], button:not([disabled]), input, select, [tabindex]:not([tabindex="-1"])').evaluateAll(els => els.map(el => el.getAttribute('aria-label') || el.textContent.replace(/\s+/g, ' ').trim()))
 const SHOW_SEQUENCE = ['Search Missing', 'Monitored: ' + SHOW, 'Open in Sonarr', 'Remove ' + SHOW + ' from Sonarr', 'Monitored, Season 1. Press to unmonitor', 'Search 1 Missing', 'Delete downloaded files in Season 1',
-  'Download', 'Interactive search — pick a release manually', 'Delete and unmonitor ' + EP_DOWNLOADED]
+  'Download', 'Interactive search — pick a release manually',
+  // D218 (job 016): the downloaded episode has Search and Interactive search before its delete button.
+  'Search', 'Interactive search — pick a release manually', 'Delete and unmonitor ' + EP_DOWNLOADED]
 for (const [width, phone] of [[1024, false], [402, true]]) {
   test(`focus order on the show and movie pages (${width}px) (criterion 31)`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 })

@@ -48,7 +48,8 @@ for (const width of [305, 320, 360, 390, 402, 440, 466, 669, 834, 1024, 1280]) {
     await expect(page.getByText('Downloaded episode with a long descriptive title', { exact: true })).toBeVisible()
     await fit(page)
     if (width === 305 || width === 466) await page.screenshot({ path: `test-results/w2-shows-${width}.png`, fullPage: true })
-    await page.getByRole('button', { name: 'Interactive search — pick a release manually' }).click()
+    // D218 (job 016): the downloaded episode has Interactive search too; this opens the missing episode's.
+    await page.locator('.episode-row-wrap', { hasText: 'Missing episode with a long title' }).getByRole('button', { name: 'Interactive search — pick a release manually' }).click()
     await expect(page.getByText('Fixture.Show.S01E02.1080p.Long.Release.Name')).toBeVisible()
     await fit(page, 'dialog'); await close(page)
     await page.getByRole('button', { name: 'Delete and unmonitor Downloaded episode with a long descriptive title' }).click()

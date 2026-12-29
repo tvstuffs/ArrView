@@ -1,5 +1,6 @@
 // Pure logic for Upcoming (shared by Classic, Modern and, later, the idle Downloads list).
 // Episodes are keyed by their instant (local day); Radarr releases are calendar dates (the UTC date part).
+import { finaleLabel, highestFinale } from './finale'
 
 const pad = n => String(n).padStart(2, '0')
 const localDay = date => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
@@ -81,6 +82,7 @@ export function collapse(episodes, now = Date.now()) {
       season: seasons[0], seasons, episodeNumbers: group.map(numberOf), count: group.length, done,
       subtitle: single ? `S${seasonOf(first)} E${numberOf(first)}${first.title ? ` · ${first.title}` : ''}` : groupTitle(group),
       release: null, note: null, status, series: first.series || null, movie: null, firstEpisode: first,
+      finale: highestFinale(group),
     })
   }
   return entries
@@ -109,7 +111,7 @@ export function movieEntries(movies, window, now = Date.now()) {
         key: `movie-${movie.id}-${release}`, kind: 'movie', dayKey, at: Date.UTC(y, m - 1, d), seriesId: null, movieId: movie.id,
         title: movie.title || 'Unknown movie', season: null, seasons: [], episodeNumbers: [], count: 1, done: movie.hasFile ? 1 : 0,
         subtitle: `Movie · ${release === 'digital' ? 'Digital' : 'Physical'} release${note ? ` · ${note}` : ''}`,
-        release, note, status, series: null, movie, firstEpisode: null,
+        release, note, status, series: null, movie, firstEpisode: null, finale: null,
       })
     }
   }
@@ -161,6 +163,9 @@ export function entryLabel(entry) {
       const contiguous = new Set(entry.episodeNumbers).size === entry.count && max - min + 1 === entry.count
       text = contiguous ? `${entry.title}, season ${entry.season}, episodes ${min} to ${max}, ${when}` : `${entry.title}, season ${entry.season}, ${entry.count} episodes, ${when}`
     }
+    // D225: the finale follows the time and comes before the status.
+    const finale = finaleLabel(entry.finale)
+    if (finale) text += `, ${finale}`
   }
   if (entry.status === 'downloaded') text += ', Downloaded'
   else if (entry.status === 'missing') text += ', Missing'

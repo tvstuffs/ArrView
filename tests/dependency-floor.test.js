@@ -36,3 +36,26 @@ test('D1-lock (013): production dependencies are above their advisory ranges', (
     }
   }
 });
+
+// D1-lock (job 016): GHSA-26pv-57r2-4g6r affects axios below 1.22.0, so the fixed version itself is allowed (at least, not above).
+
+const AT_LEAST = { axios: '1.22.0' };
+
+test('D1-lock (016): axios is 1.22.0 or later within 1.x (GHSA-26pv-57r2-4g6r)', () => {
+  const root = path.join(__dirname, '..');
+  const lock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+  for (const [name, min] of Object.entries(AT_LEAST)) {
+    const entries = Object.entries(lock.packages)
+      .filter(([key, entry]) => key.endsWith(`node_modules/${name}`) && !entry.dev);
+    assert.ok(entries.length > 0, `${name} is in the lockfile`);
+    for (const [key, entry] of entries) {
+      assert.ok(compare(entry.version, min) >= 0, `${key} ${entry.version} must be ${min} or later`);
+      assert.equal(entry.version.split('.')[0], '1', `${key} ${entry.version} must stay within 1.x`);
+    }
+    const range = pkg.dependencies[name];
+    assert.match(range, /^\^1\.\d+\.\d+$/, `package.json ${name} range ${range}`);
+    assert.ok(compare(range.slice(1), min) >= 0, `package.json ${name} range ${range} must start at ${min} or later`);
+    assert.equal(lock.packages[''].dependencies[name], range, `lockfile root range for ${name} matches package.json`);
+  }
+});

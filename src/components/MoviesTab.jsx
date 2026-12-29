@@ -11,12 +11,13 @@ import { MovieDeleteSheet } from './MediaSheets'
 import { useMediaActions } from '../hooks/useMediaActions'
 import { checkedFetch } from '../actions'
 import { apiFetch } from '../api'
+import { readSource, tagSource } from '../source'
 import { MOVIE_STATUS, getMovieStatus, isMovieMissing, movieFileLine } from '../media'
 
 function MovieCard({ movie, onChanged, onToast, identity, view = "list" }) {
   const [interactive, setInteractive] = useState(false)
   const [confirm, setConfirm] = useState(false)
-  const canRemove = supportsMovieRemoval(identity)
+  const canRemove = identity ? supportsMovieRemoval(identity) : null
   const [searching, setSearching] = useState(false)
   const actions = useMediaActions(onToast)
   const statusKey = getMovieStatus(movie)
@@ -39,6 +40,12 @@ function MovieCard({ movie, onChanged, onToast, identity, view = "list" }) {
       {searching ? <span className="spinner" style={{width:12,height:12}} /> : <Icon name="download-simple" />} Download
     </button>
   )
+  // D218: a movie without Download (downloaded, unmonitored or not yet released) can be searched for in its place.
+  const searchButton = !canSearch && (
+    <button className={`btn btn-secondary btn-sm ${posters ? 'tile-search' : 'ml-auto'}`} onClick={handleSearch} disabled={searching}>
+      {searching ? <span className="spinner" style={{width:12,height:12}} /> : <Icon name="arrows-clockwise" />} Search
+    </button>
+  )
 
   return (
     <div className={posters ? `movie-tile ${movie.hasFile ? '' : 'is-missing'}` : 'movie-card card'} title={view === 'small' ? movie.title : undefined}>
@@ -48,6 +55,7 @@ function MovieCard({ movie, onChanged, onToast, identity, view = "list" }) {
           <span className={`badge text-xs tile-badge ${statusInfo.cls}`}>{statusInfo.label}</span>
           <div className="tile-actions">
             {downloadButton}
+            {searchButton}
             <div className="tile-actions-row">{interactiveButton}{monitorToggle}{deleteButton}</div>
           </div>
         </div>
@@ -76,11 +84,12 @@ function MovieCard({ movie, onChanged, onToast, identity, view = "list" }) {
         {interactiveButton}
         {deleteButton}
         {downloadButton}
+        {searchButton}
       </div>
       </>}
       {interactive && <ReleaseSearchModal movie={movie} onClose={() => setInteractive(false)} onToast={onToast} />}
       {confirm && <MovieDeleteSheet movie={movie} canRemove={canRemove}
-        onUnmonitor={() => actions.unmonitorMovie(movie)} onRemove={() => actions.removeMovie(movie)}
+        onUnmonitor={held => actions.unmonitorMovie(held)} onRemove={held => actions.removeMovie(held)}
         onClose={() => { setConfirm(false); onChanged() }} />}
     </div>
   )
@@ -106,7 +115,7 @@ export default function MoviesTab({ onToast }) {
       const r = await apiFetch('/api/radarr/movies')
       if (!r.ok) throw new Error((await r.json()).error)
       const data = await r.json()
-      setMovies(Array.isArray(data) ? data : [])
+      setMovies(Array.isArray(data) ? tagSource(data, readSource(r)) : [])
       setError(null)
     } catch (e) {
       setError(e.message)

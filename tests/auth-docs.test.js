@@ -10,7 +10,7 @@ const changelog = read('CHANGELOG.md');
 test('README documents the variables and the app warning', () => {
   // The section may be a top-level one (2.0) or sit under Docker (before 2.0): its anchor is the same either way.
   assert.match(readme, /^#{2,3} Password login \(optional\)$/m);
-  for (const needle of ['ARRVIEW_PASSWORD', 'ARRVIEW_PASSWORD_FILE', 'ARRVIEW_AUTH=off', 'ARRVIEW_TRUSTED_PROXIES', 'cannot sign in yet']) {
+  for (const needle of ['ARRVIEW_PASSWORD', 'ARRVIEW_PASSWORD_FILE', 'ARRVIEW_AUTH=off', 'ARRVIEW_TRUSTED_PROXIES', 'signs in from version 2.0']) {
     assert.ok(readme.includes(needle), needle);
   }
   assert.ok(!readme.includes('still has no login'));

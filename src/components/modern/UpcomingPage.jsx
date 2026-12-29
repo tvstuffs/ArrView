@@ -8,6 +8,7 @@ import useUpcoming from '../../hooks/useUpcoming'
 import { usePreference, oneOf } from '../../hooks/usePreference'
 import { artUrl } from '../../media'
 import { groupByDay, entryLabel, timeText } from '../../upcoming'
+import { finaleLabel } from '../../finale'
 
 const FILTERS = [['all', 'All'], ['tv', 'TV'], ['movies', 'Movies']]
 const VIEWS = [
@@ -62,6 +63,7 @@ function Tile({ entry }) {
   const drop = entry.kind === 'drop'
   const poster = posterSrcs(entry)
   const stillSrcs = [artUrl(entry.firstEpisode, 'screenshot', 'still'), artUrl(entry.series, 'fanart', 'detail'), ...poster]
+  const finale = finaleLabel(entry.finale)
   return <EntryLink entry={entry} className={`m-utile is-${entry.kind}`}>
     <span className="m-utile-stack">
       <span className="m-utile-box">
@@ -75,6 +77,7 @@ function Tile({ entry }) {
           <span className="m-utile-badgerow">
             {movie ? <ReleaseBadge entry={entry} /> : <span className="m-utile-badge">{timeText(entry.at)}</span>}
             {drop && <span className="m-utile-badge"><Icon name="stack" />{entry.count} episodes</span>}
+            {finale && <span className="m-utile-badge">{finale}</span>}
           </span>
           <StatusBadge entry={entry} />
         </span>
@@ -88,6 +91,7 @@ function Tile({ entry }) {
 function Row({ entry }) {
   const movie = entry.kind === 'movie'
   const text = statusText(entry)
+  const finale = finaleLabel(entry.finale)
   return <EntryLink entry={entry} className="m-ulist-row">
     <span className="m-ulist-time">
       {movie ? <><Icon name={RELEASE[entry.release][0]} />{RELEASE[entry.release][1]}</> : timeText(entry.at)}
@@ -96,6 +100,7 @@ function Row({ entry }) {
     <span className="m-ulist-text">
       <span className="m-row-title">{entry.title}</span>
       <span className="m-row-meta">{entry.subtitle}</span>
+      {finale && <span className="m-finale">{finale}</span>}
     </span>
     <span className={`m-ulist-state${entry.status === 'downloaded' ? ' is-ok' : text ? ' m-attn' : ''}`}>
       {text

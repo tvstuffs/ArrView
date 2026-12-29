@@ -3,12 +3,16 @@ import { useCommandPolling } from './useCommandPolling'
 import { checkedFetch, deleteAndUnmonitor, deleteMovieAndUnmonitor } from '../actions'
 import { isMovieMissing } from '../media'
 import { apiFetch } from '../api'
+import { SOURCE_CHANGED, sourceHeader, sourceOf } from '../source'
 
 const post = (url, body) => apiFetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
 
 // Search and removal actions (and their toast wording) shared by the Classic and Modern layouts.
 export function useMediaActions(onToast) {
   const pollCommand = useCommandPolling()
+  // D212: a refusal because the connection changed is also toasted, so the message stays when the reload removes the show or
+  // movie and with it the sheet. Other errors stay in the sheet only, as before.
+  const refusedToast = (prefix, error) => { if (error?.code === SOURCE_CHANGED) onToast(`${prefix}${error.message}`, 'error') }
   return useMemo(() => ({
     async searchSeries(show) {
       try {
@@ -75,19 +79,24 @@ export function useMediaActions(onToast) {
         onToast(`Failed: ${e.message}`, 'error')
       }
     },
-    async deleteSeasonFiles(sn, episodes) {
+    // `show`: the show the season sheet named; its token must match the episodes' (D212).
+    async deleteSeasonFiles(sn, episodes, show = null) {
       const eps = (episodes || []).filter(e => e.seasonNumber === sn && e.hasFile)
       if (!eps.length) throw new Error('No downloaded files remain. Check episode monitoring in Sonarr.')
-      await deleteAndUnmonitor(eps)
+      try { await deleteAndUnmonitor(eps, show ? [show] : []) }
+      catch (error) { refusedToast('Delete failed: ', error); throw error }
       onToast(`Season ${sn}: files deleted and episodes unmonitored in Sonarr`, 'info')
     },
-    async deleteEpisode(ep) {
-      try { await deleteAndUnmonitor([ep]) }
+    // `sharing`: the other episodes in the same file, as the sheet captured them (a double episode).
+    async deleteEpisode(ep, sharing = []) {
+      const all = [ep, ...(sharing || [])]
+      try { await deleteAndUnmonitor(all) }
       catch (error) { onToast(`Delete failed: ${error.message}`, 'error'); throw error }
-      onToast('Episode deleted and unmonitored', 'info')
+      onToast(all.length > 1 ? `Episode file deleted and its ${all.length} episodes unmonitored` : 'Episode deleted and unmonitored', 'info')
     },
     async removeSeries(show, deleteFiles) {
-      await checkedFetch(`/api/sonarr/series/${show.id}?deleteFiles=${deleteFiles}`, { method: 'DELETE' })
+      try { await checkedFetch(`/api/sonarr/series/${show.id}?deleteFiles=${deleteFiles}`, { method: 'DELETE', headers: sourceHeader(sourceOf(show)) }) }
+      catch (error) { refusedToast('Remove failed: ', error); throw error }
       onToast(`“${show.title}” removed from Sonarr${deleteFiles ? ' and files deleted' : '; files kept'}`, 'info')
     },
     async searchMovie(movie) {
@@ -115,11 +124,13 @@ export function useMediaActions(onToast) {
       }
     },
     async unmonitorMovie(movie) {
-      await deleteMovieAndUnmonitor(movie)
+      try { await deleteMovieAndUnmonitor(movie) }
+      catch (error) { refusedToast('Delete failed: ', error); throw error }
       onToast('Movie deleted and unmonitored', 'success')
     },
     async removeMovie(movie) {
-      await checkedFetch(`/api/radarr/movie/${movie.id}?deleteFiles=true`, { method: 'DELETE' })
+      try { await checkedFetch(`/api/radarr/movie/${movie.id}?deleteFiles=true`, { method: 'DELETE', headers: sourceHeader(sourceOf(movie)) }) }
+      catch (error) { refusedToast('Remove failed: ', error); throw error }
       onToast('Movie removed from Radarr', 'success')
     },
   }), [onToast, pollCommand])

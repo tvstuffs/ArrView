@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { checkedFetch } from '../actions'
+import { sourceHeader, sourceOf } from '../source'
 import { latestSeason, latestOnly } from '../media'
 import Icon from './Icon.jsx'
 
@@ -16,7 +17,7 @@ export function MonitorToggle({ media, service, onChanged, onToast }) {
     setPending(true)
     try {
       await checkedFetch(service === 'sonarr' ? `/api/sonarr/series/${media.id}` : '/api/radarr/movie/monitor', {
-        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        method: 'PUT', headers: { 'Content-Type': 'application/json', ...sourceHeader(sourceOf(media)) },
         body: JSON.stringify(service === 'sonarr' ? { monitored: !media.monitored } : { movieIds: [media.id], monitored: !media.monitored }),
       })
       await onChanged()
@@ -38,7 +39,7 @@ export function SeasonMonitorButton({ show, season, state, onChanged, onToast, s
     setPending(true)
     try {
       await checkedFetch(`/api/sonarr/series/${show.id}/season/${season}`, {
-        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ monitored: !on }),
+        method: 'PUT', headers: { 'Content-Type': 'application/json', ...sourceHeader(sourceOf(show)) }, body: JSON.stringify({ monitored: !on }),
       })
       onToast(on ? `Season ${season} is no longer monitored in Sonarr` : `Season ${season} is monitored in Sonarr`, 'info')
     } catch (e) { onToast(`Monitoring failed: ${e.message}`, 'error') }
@@ -61,7 +62,7 @@ export function SeasonsMonitorButton({ show, state, onChanged, onToast, size = '
     setPending(true)
     try {
       await checkedFetch(`/api/sonarr/series/${show.id}/seasons`, {
-        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ monitored: !on }),
+        method: 'PUT', headers: { 'Content-Type': 'application/json', ...sourceHeader(sourceOf(show)) }, body: JSON.stringify({ monitored: !on }),
       })
       onToast(on ? 'All seasons are no longer monitored in Sonarr' : 'All seasons are monitored in Sonarr', 'info')
     } catch (e) { onToast(`Monitoring failed: ${e.message}`, 'error') }
@@ -85,7 +86,7 @@ export function LatestSeasonButton({ show, episodes, onChanged, onToast, size = 
     setPending(true)
     try {
       await checkedFetch(`/api/sonarr/series/${show.id}/seasons`, {
-        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ monitored: true, fromSeason: latest }),
+        method: 'PUT', headers: { 'Content-Type': 'application/json', ...sourceHeader(sourceOf(show)) }, body: JSON.stringify({ monitored: true, fromSeason: latest }),
       })
       onToast(`Season ${latest} is monitored in Sonarr, and the earlier seasons are not`, 'info')
     } catch (e) { onToast(`Monitoring failed: ${e.message}`, 'error') }

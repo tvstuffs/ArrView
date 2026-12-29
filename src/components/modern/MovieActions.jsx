@@ -20,7 +20,7 @@ export function useHoverCapable() {
   return capable
 }
 
-// Download, Interactive Search, Monitored and Delete for one movie, and with `openHref` (the movie page) a link to the movie
+// Download (or Search, D218, for a movie without Download), Interactive Search, Monitored and Delete for one movie, and with `openHref` (the movie page) a link to the movie
 // in Radarr before Delete, as the show page has for Sonarr.
 // variant: 'page' (text buttons), 'row' (icons, Download with text), 'overlay' (as row), 'overlay-small' (icons only).
 export default function MovieActions({ movie, actions, identity, onChanged, onToast, onRemoved, variant = 'row', openHref = null }) {
@@ -30,11 +30,17 @@ export default function MovieActions({ movie, actions, identity, onChanged, onTo
   const text = variant === 'page'
   const iconOnly = variant === 'overlay-small'
   async function download() { setSearching(true); try { await actions.searchMovie(movie) } finally { setSearching(false) } }
-  const downloadIcon = searching ? <span className="spinner" style={{ width: 12, height: 12 }} /> : <Icon name="download-simple" />
+  const spinner = <span className="spinner" style={{ width: 12, height: 12 }} />
+  const downloadIcon = searching ? spinner : <Icon name="download-simple" />
+  const searchIcon = searching ? spinner : <Icon name="arrows-clockwise" />
   return <>
-    {isMovieMissing(movie) && (iconOnly
-      ? <button className="btn btn-icon m-attn-btn" aria-label="Download" title="Download" disabled={searching} onClick={download}>{downloadIcon}</button>
-      : <button className="btn btn-attn btn-sm" disabled={searching} onClick={download}>{downloadIcon} Download</button>)}
+    {isMovieMissing(movie)
+      ? (iconOnly
+        ? <button className="btn btn-icon m-attn-btn" aria-label="Download" title="Download" disabled={searching} onClick={download}>{downloadIcon}</button>
+        : <button className="btn btn-attn btn-sm" disabled={searching} onClick={download}>{downloadIcon} Download</button>)
+      : (iconOnly
+        ? <button className="btn btn-icon" aria-label="Search" title="Search" disabled={searching} onClick={download}>{searchIcon}</button>
+        : <button className="btn btn-secondary btn-sm" disabled={searching} onClick={download}>{searchIcon} Search</button>)}
     {text
       ? <button className="btn btn-secondary btn-sm" onClick={() => setInteractive(true)}><Icon name="magnifying-glass" /> Interactive Search</button>
       : <button className="btn btn-icon" aria-label="Interactive Search" title="Interactive Search" onClick={() => setInteractive(true)}><Icon name="magnifying-glass" /></button>}
@@ -45,9 +51,9 @@ export default function MovieActions({ movie, actions, identity, onChanged, onTo
       ? <button className="btn btn-secondary btn-sm" onClick={() => setConfirm(true)}><Icon name="trash" /> Delete…</button>
       : <button className="btn btn-icon btn-icon-danger" aria-label={`Delete ${movie.title}`} title={`Delete ${movie.title}`} onClick={() => setConfirm(true)}><Icon name="trash" /></button>}
     {interactive && <ReleaseSearchModal movie={movie} onClose={() => setInteractive(false)} onToast={onToast} />}
-    {confirm && <MovieDeleteSheet movie={movie} canRemove={supportsMovieRemoval(identity)}
-      onUnmonitor={() => actions.unmonitorMovie(movie)}
-      onRemove={async () => { await actions.removeMovie(movie); onRemoved?.() }}
+    {confirm && <MovieDeleteSheet movie={movie} canRemove={identity ? supportsMovieRemoval(identity) : null}
+      onUnmonitor={held => actions.unmonitorMovie(held)}
+      onRemove={async held => { await actions.removeMovie(held); onRemoved?.() }}
       onClose={() => { setConfirm(false); onChanged() }} />}
   </>
 }

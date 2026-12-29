@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef } from 'react'
+import { onSourceChanged } from '../source'
 
 const ServerEvents = createContext(null)
 export function ServerEventsProvider({ children }) {
@@ -29,7 +30,9 @@ export function ServerEventsProvider({ children }) {
     }
     connect()
     document.addEventListener('visibilitychange', visibility)
-    return () => { document.removeEventListener('visibilitychange', visibility); source?.close() }
+    // D212: a refusal because Sonarr's or Radarr's connection changed reloads that service's lists, as a server event with no data does.
+    const stopSourceChanged = onSourceChanged(service => notify(service))
+    return () => { document.removeEventListener('visibilitychange', visibility); source?.close(); stopSourceChanged() }
   }, [])
   return <ServerEvents.Provider value={subscribe}>{children}</ServerEvents.Provider>
 }

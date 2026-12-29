@@ -116,15 +116,42 @@ function arrQueue(params) {
   return { page: 1, pageSize: 100, totalRecords: records.length, records }
 }
 
+// ---- Library scenarios (POST /__fixture/library { scenario }) ----
+// legacy: the original library answers, byte for byte. finale-search (job 016): finale tags on episodes and in the calendar,
+// a double episode (14 and 15 share file 501), and movies that show Search instead of Download. In it a second DELETE of an
+// episode file already deleted answers 404, as a real Sonarr does for a gone file; the memory is cleared by every switch.
+const LIBRARIES = ['legacy', 'finale-search']
+let library = 'legacy'
+let deletedFiles = new Set()
+const finaleSearch = () => library === 'finale-search'
+function withFinales(calendar) {
+  const finale = { 12: 'series', 100: 'midseason', 107: 'season' }
+  return calendar.map(ep => (finale[ep.id] ? { ...ep, finaleType: finale[ep.id] } : ep))
+}
+const FINALE_EPISODES = [
+  { id: 14, seriesId: 1, seasonNumber: 1, episodeNumber: 4, title: 'First half of a fixture double episode', hasFile: true, episodeFileId: 501, airDateUtc: '2020-01-04T00:00:00Z' },
+  { id: 15, seriesId: 1, seasonNumber: 1, episodeNumber: 5, title: 'Second half of a fixture double episode', overview: 'A generic fixture description of the second half.', hasFile: true, episodeFileId: 501, airDateUtc: '2020-01-04T00:00:00Z', finaleType: 'season' },
+]
+const SEARCH_MOVIES = [
+  { id: 35, title: 'Downloaded Fixture Movie', titleSlug: 'downloaded-fixture-movie-35', year: 2023, studio: 'Fixture Studio', images: [artFor('poster'), artFor('fanart')], monitored: true, isAvailable: true, hasFile: true, movieFile: { id: 601 }, overview: 'A downloaded fixture movie.' },
+  { id: 36, title: 'Unmonitored Fixture Movie', titleSlug: 'unmonitored-fixture-movie-36', year: 2022, studio: 'Fixture Studio', images: [artFor('poster')], monitored: false, isAvailable: true, hasFile: false },
+  { id: 37, title: 'Unreleased Fixture Movie', titleSlug: 'unreleased-fixture-movie-37', year: 2027, studio: 'Fixture Studio', images: [artFor('poster')], monitored: true, isAvailable: false, status: 'announced', hasFile: false },
+]
+
 const upstream = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost')
   requests.push({ method: req.method, path: url.pathname, query: Object.fromEntries(url.searchParams) })
   res.setHeader('Content-Type', 'application/json')
+  if (finaleSearch() && req.method === 'DELETE' && /\/episodefile\/\d+$/.test(url.pathname)) {
+    if (deletedFiles.has(url.pathname)) { res.statusCode = 404; return res.end(JSON.stringify({ message: 'Not found' })) }
+    deletedFiles.add(url.pathname)
+    return res.end('{}')
+  }
   if (url.searchParams.get('mode') === 'queue') return res.end(JSON.stringify(scenario === 'legacy' ? LEGACY_QUEUE : sabQueue()))
   if (url.searchParams.get('mode') === 'history') return res.end(JSON.stringify(scenario === 'legacy' ? LEGACY_HISTORY : sabHistory(Number(url.searchParams.get('limit')) || 15)))
   if (url.pathname.endsWith('/queue')) return res.end(JSON.stringify(arrQueue(url.searchParams)))
   // All four fake services share this upstream and path; the server asks Sonarr with includeSeries and Radarr without.
-  if (url.pathname.endsWith('/calendar')) return res.end(JSON.stringify(url.searchParams.has('includeSeries') ? sonarrCalendar() : radarrCalendar()))
+  if (url.pathname.endsWith('/calendar')) return res.end(JSON.stringify(url.searchParams.has('includeSeries') ? (finaleSearch() ? withFinales(sonarrCalendar()) : sonarrCalendar()) : radarrCalendar()))
   // Real lookups carry values ArrView drops on the way to the add (job 013 rework, D102): Radarr's placeholder
   // minimumAvailability 'tba', and a languageProfileId of 0 from some Sonarr versions.
   if (url.pathname.endsWith('/lookup')) {
@@ -145,13 +172,19 @@ const upstream = http.createServer((req, res) => {
   ]))
   if (url.pathname.endsWith('/rootfolder')) return res.end(JSON.stringify([{ path: '/media/tv', freeSpace: 850 * 1024 ** 3 }, { path: '/media/tv2', freeSpace: 2.1 * 1024 ** 4 }]))
   if (url.pathname.endsWith('/release')) return res.end(JSON.stringify([{ guid: 'r1', title: 'Fixture.Show.S01E02.1080p.Long.Release.Name', size: 1073741824, ageHours: 3, indexer: 'Fixture indexer', approved: true, quality: { quality: { name: 'HDTV-1080p' } } }, { guid: 'r2', title: 'Fixture.Show.S01E02.Rejected.Release', size: 2147483648, ageHours: 6, indexer: 'Another indexer', approved: false, rejections: ['Quality is not wanted in this profile'] }]))
+  if (url.pathname.endsWith('/episode') && finaleSearch()) return res.end(JSON.stringify([
+    { id: 11, seriesId: 1, seasonNumber: 1, episodeNumber: 1, title: 'Downloaded episode with a long descriptive title', overview: 'Episode description for an accessible information control.', hasFile: true, episodeFileId: 101, airDateUtc: '2020-01-01T00:00:00Z', runtime: 42, images: [{ coverType: 'screenshot', remoteUrl: 'https://localhost:18778/arrview-icon.svg' }] },
+    { id: 12, seriesId: 1, seasonNumber: 1, episodeNumber: 2, title: 'Missing episode with a long title', overview: 'Another episode description.', hasFile: false, airDateUtc: '2020-01-02T00:00:00Z', images: [{ coverType: 'screenshot', remoteUrl: 'https://localhost:18778/__fixture/broken.png' }], finaleType: 'midseason' },
+    { id: 13, seriesId: 1, seasonNumber: 1, episodeNumber: 3, title: 'Upcoming episode', hasFile: false, airDateUtc: '2099-01-01T00:00:00Z', finaleType: 'bogus' },
+    ...FINALE_EPISODES,
+  ]))
   if (url.pathname.endsWith('/episode')) return res.end(JSON.stringify([
     { id: 11, seriesId: 1, seasonNumber: 1, episodeNumber: 1, title: 'Downloaded episode with a long descriptive title', overview: 'Episode description for an accessible information control.', hasFile: true, episodeFileId: 101, airDateUtc: '2020-01-01T00:00:00Z', runtime: 42, images: [{ coverType: 'screenshot', remoteUrl: 'https://localhost:18778/arrview-icon.svg' }] },
     { id: 12, seriesId: 1, seasonNumber: 1, episodeNumber: 2, title: 'Missing episode with a long title', overview: 'Another episode description.', hasFile: false, airDateUtc: '2020-01-02T00:00:00Z', images: [{ coverType: 'screenshot', remoteUrl: 'https://localhost:18778/__fixture/broken.png' }] },
     { id: 13, seriesId: 1, seasonNumber: 1, episodeNumber: 3, title: 'Upcoming episode', hasFile: false, airDateUtc: '2099-01-01T00:00:00Z' },
   ]))
   if (url.pathname.endsWith('/series')) return res.end(JSON.stringify([{ id: 1, title: 'Fixture Show with a long title', titleSlug: 'fixture-show', year: 2024, qualityProfileId: 2, rootFolderPath: '/media/tv2', path: '/media/tv2/Fixture Show', network: 'Fixture Network', genres: ['Drama', 'Mystery', 'Thriller', 'Comedy'], overview: 'A fixture overview that is long enough to need clamping when it is shown in the hero on any screen size. It keeps going so that three lines are never enough for it, and says nothing real.', monitored: true, images: [{ coverType: 'poster', remoteUrl: 'https://localhost:18778/arrview-icon.svg' }, { coverType: 'fanart', remoteUrl: 'https://localhost:18778/arrview-icon.svg' }], status: 'continuing', seasons: [{ seasonNumber: 1, statistics: { totalEpisodeCount: 3, episodeFileCount: 1, episodeCount: 3 } }] }, ...(scenario === 'rich' ? [secondSeries()] : [])]))
-  if (url.pathname.endsWith('/movie')) return res.end(JSON.stringify([{ id: 2, title: 'Fixture Movie with a long descriptive title', titleSlug: 'fixture-movie-with-a-long-descriptive-title-2', year: 2024, qualityProfileId: 2, path: '/media/tv2/Fixture Movie (2024)', studio: 'Fixture Studio', images: [{ coverType: 'poster', remoteUrl: 'https://localhost:18778/arrview-icon.svg' }, { coverType: 'fanart', remoteUrl: 'https://localhost:18778/arrview-icon.svg' }], monitored: true, isAvailable: true, hasFile: false, overview: 'A movie description to verify wrapping and action controls.' }]))
+  if (url.pathname.endsWith('/movie')) return res.end(JSON.stringify([{ id: 2, title: 'Fixture Movie with a long descriptive title', titleSlug: 'fixture-movie-with-a-long-descriptive-title-2', year: 2024, qualityProfileId: 2, path: '/media/tv2/Fixture Movie (2024)', studio: 'Fixture Studio', images: [{ coverType: 'poster', remoteUrl: 'https://localhost:18778/arrview-icon.svg' }, { coverType: 'fanart', remoteUrl: 'https://localhost:18778/arrview-icon.svg' }], monitored: true, isAvailable: true, hasFile: false, overview: 'A movie description to verify wrapping and action controls.' }, ...(finaleSearch() ? SEARCH_MOVIES : [])]))
   if (url.searchParams.get('t') === 'search') return res.end(JSON.stringify({ channel: { item: [{ title: 'A lengthy fixture NZB result title', guid: 'nzb1', link: 'https://example.invalid/fixture.nzb', size: 1073741824 }] } }))
   if (url.pathname.includes('/command')) return res.end(JSON.stringify({ id: 99, status: 'completed', result: 'successful' }))
   // An app that names itself, as real Sonarr and Radarr do: <upstream>/as-sonarr and <upstream>/as-radarr are addresses a test can type.
@@ -175,10 +208,27 @@ upstream.listen(0, '127.0.0.1', () => {
     if (!SCENARIOS.includes(req.body?.scenario)) return res.status(400).json({ error: 'unknown scenario' })
     scenario = req.body.scenario; res.sendStatus(204)
   })
+  // Which library the upstream serves (job 016); every switch forgets the deleted episode files.
+  app.post('/__fixture/library', express.json(), (req, res) => {
+    if (!LIBRARIES.includes(req.body?.scenario)) return res.status(400).json({ error: 'unknown scenario' })
+    library = req.body.scenario; deletedFiles = new Set(); res.sendStatus(204)
+  })
   app.post('/__fixture/clock', express.json(), (req, res) => {
     const now = req.body?.now
     if (now !== null && !Number.isFinite(now)) return res.status(400).json({ error: 'now must be a number or null' })
     fixtureNow = now; res.sendStatus(204)
+  })
+  // Switches Sonarr's or Radarr's connection by rewriting its key in config.json, which the server reads on every request
+  // (D212: a list loaded before the switch must not reach the new connection). { reset: true } restores both keys.
+  app.post('/__fixture/source', express.json(), (req, res) => {
+    const file = path.join(root, 'config.json')
+    const stored = JSON.parse(fs.readFileSync(file, 'utf8'))
+    const { service, apikey, reset } = req.body || {}
+    if (reset === true) for (const name of ['sonarr', 'radarr']) stored[name].apikey = 'fixture-only-key'
+    else if ((service === 'sonarr' || service === 'radarr') && typeof apikey === 'string' && apikey) stored[service].apikey = apikey
+    else return res.status(400).json({ error: 'send { service, apikey } or { reset: true }' })
+    fs.writeFileSync(file, JSON.stringify(stored))
+    res.sendStatus(204)
   })
   app.post('/__fixture/update-worker', (req, res) => { workerRevision += 1; res.sendStatus(204) })
   app.get('/sw.js', (req, res) => {

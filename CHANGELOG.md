@@ -1,5 +1,306 @@
 # ArrView server development changelog
 
+## 2.1 — Finale tags, Search for downloaded items, safer deletes, and recent episodes for the iPhone and iPad widget
+
+- **Version 2.1** (`APP_VERSION`). The blocks below, one per change, were written before the release set the version,
+  so those that say it stays `2.0` mean until now. Their checks and human test plans apply to 2.1.
+
+- **One new route and one capability** (decision D215), for the iPhone and iPad app's Recently Downloaded widget, which
+  shows episodes and movies together. `APP_VERSION` stays `2.0` until the release sets it. No web UI change, no config key,
+  no stored file or format, no dependency, and no `package.json` or Dockerfile change.
+- **The route.** `GET /api/sonarr/history/recent-imports?page=1`, the Sonarr twin of
+  `GET /api/radarr/history/recent-imports`, placed right after it in `server.js` (the Radarr route is unchanged):
+  - `page` is a single value from 1 to 3 (default 1). Anything else (`0`, `4`, `1.5`, `-1`, a repeated or a bracketed
+    value) answers 400 `{"error":"page must be an integer from 1 to 3"}` before Sonarr is asked. Every other query value
+    is ignored and never passed on.
+  - It asks Sonarr's `GET /api/v3/history` for `page`, `pageSize=20`, `eventType=3` (downloadFolderImported),
+    `includeSeries=true`, `includeEpisode=true`, `sortKey=date` and `sortDirection=descending`, with the stored Sonarr key,
+    a 10 s timeout, a 512 KiB cap on the answer, no redirects and strict JSON.
+  - Sonarr's page is checked as the Radarr twin checks it: the same page number, a page size of 1 to 20, a whole
+    `totalRecords` of 0 or more, no more records than the page size and no more than `totalRecords`, and an empty page only
+    past the end. Otherwise 502.
+  - Each record holds only `episodeId`, `seriesId`, `date`, `eventType`, `episode`
+    (`{ id, seriesId, seasonNumber, episodeNumber, title, hasFile, episodeFileId }`) and `series` (`{ id, title, images }`,
+    `images` being at most the first poster as `{ coverType, url, remoteUrl }`); each is `null` when Sonarr has none. No
+    file paths, release names, quality, languages, custom formats, overviews or download ids. The answer is
+    `{ page, pageSize, totalRecords, records }`.
+  - Every error body is `{"error":"Recent episode imports unavailable"}`. Sonarr's 404 gives 502 (a 404 keeps meaning a
+    missing ArrView route), its other 4xx and 5xx statuses are kept, and anything else (Sonarr not set up, a connection
+    failure, an oversized or malformed answer, a redirect) gives 503.
+  - Like every `/api` route it sits behind the password login when that is on. The list of open routes is unchanged.
+- **The capability** `sonarrRecentImports` in `GET /api/arrview/identify`, just before `auth`, which stays last. A server
+  without the route (2.0 and earlier) answers 404, or the app's HTML on older releases; the widget then shows movies only
+  and says the server needs an update.
+- **Documentation:**
+  - `docs/API.md`: the route in the Sonarr row of the route table, the capability in the identify example, and a section
+    "Recent episode imports" after the Radarr one.
+  - `README.md`, in "The iPhone and iPad app, and auto-discovery": the widget needs ArrView 2.1 or later for episodes
+    through the server, and shows movies only with 2.0.
+  - `README.md`, three statements untrue since the app's 2.0 (which signs in through `POST /api/auth/token`):
+    - the Password login callout now says the app signs in from version 2.0, asking for the password once and then using
+      an app key of its own, that older versions of the app fail cleanly with a 401, and that webhooks keep working;
+    - "the app cannot connect through the server yet" is replaced by: with the password login on, the app (2.0 or later)
+      asks for the password once and then uses an app key of its own, which Settings lists with the other keys;
+    - "signing in from the iPhone and iPad app" leaves the "Not built yet" list.
+
+    These were checked against `server.js`: `POST /api/auth/token` checks the password and creates an app key;
+    `GET /api/auth/keys` lists every key, however it was made, and the Settings card "Keys for apps and scripts" shows
+    that list; the login gate answers 401 `{ error: 'Authentication required', auth: true }` to a caller without a session
+    or key; and the Sonarr and Radarr webhook routes are among the open routes.
+  - `tests/auth-docs.test.js`: the README needle `cannot sign in yet` becomes `signs in from version 2.0`, with the callout.
+- **Tests:** server 419/419 (408 at 2.0), web (vitest) 639/639 (639), e2e 300 passed and 22 skipped in Microsoft Edge on
+  macOS (300 and 22; CI repeats them in real Chromium). The 2.0 figures are quoted from its entry, not measured again. The
+  server count grows by 11: the new file's 10 subtests and the test that holds them.
+  - New: `tests/sonarr-recent-imports.test.js`, 10 subtests against a stub Sonarr on loopback with generic data: the
+    capability, with `auth` last; the fixed query (all seven parameters, the base path and the key, whatever the caller
+    sends); the whole nested allowlist, with a fanart before two posters and an extra field on the first poster; nothing
+    private in the answer; the page refusals before Sonarr is asked; an empty page, a removed series and a removed episode;
+    each of the ten page checks; an oversized and a malformed answer; Sonarr's 401, 404 and 500, a redirect after one
+    request, and Sonarr not set up; and, with the login on, 401 without credentials and the valid page with a session
+    cookie and with an app key.
+  - Changed: the identify capability lists in `tests/queue-routes.test.js`, `tests/env-config.test.js` and
+    `tests/e2e/pwa.spec.cjs` gain `sonarrRecentImports` before `auth`; the one README needle in `tests/auth-docs.test.js`.
+  - **Failing first**, on 2.0 with only the new file added: all 10 subtests failed (the route answered 404 and the
+    capability was missing), and the 408 server tests that 2.0 has all passed. With the login on, the anonymous 401 already
+    held on 2.0 (the gate answers any unknown `/api` path); the subtest failed at the session cookie's valid page.
+- **Verified on a real Sonarr 4.0.20.3014** before the merge (`ghcr.io/linuxserver/sonarr:4.0.20.3014-ls7` in a scratch
+  container, two real shows added unmonitored, 25 episode files imported through Sonarr's manual import):
+  - Sonarr's own history listed the 25 imports. Pages 1 to 3 of the route held 20, 5 and 0 records and matched Sonarr's
+    own answer to the same query: the page fields, the order and every episode field. A special was listed once.
+  - The answer held only the allowed fields. No file path, release name, overview, fanart, download id or key appeared,
+    though Sonarr's own page holds the paths, release names, overviews and fanart.
+  - Sonarr's own page of 20 records was 128,716 bytes (125 KiB, about a quarter of the 512 KiB cap); the route's was
+    7,564.
+  - Sonarr 4's history posters have no `url`, only an absolute `remoteUrl` (an `https://artworks.thetvdb.com/…`
+    address), so the route's poster is `{ coverType, remoteUrl }`. `eventType` arrives as `"downloadFolderImported"`,
+    and `date` has whole seconds.
+  - `?page=4` answered 400. A wrong Sonarr key gave 401 and a stopped Sonarr 503, both with the generic body. Neither
+    server log held the key.
+  - A 2.0 server answered 404 `{"error":"Not found"}` with the login off, and with the login on and an app key (401
+    with `auth: true` without one).
+- **Not verified:**
+  - Sonarr 3, and Sonarr 5 and later;
+  - a real library (a long history, anime, shows with many seasons);
+  - a reverse proxy in front of ArrView;
+  - the published images on amd64 and arm64 (the release checklist covers them);
+  - the iPhone widget on a device.
+- **Human test plan** (on a real install after the upgrade, with Sonarr set up and some imported episodes):
+  1. `GET /api/sonarr/history/recent-imports?page=1` returns up to 20 records, newest first, matching Sonarr's own History
+     filtered to "Imported". Each record has only the fields listed above, and `series.images` at most one poster.
+  2. `?page=2` and `?page=3` continue where the page before stopped; `?page=4` and `?page=0` answer 400.
+  3. Stop Sonarr: the route answers 503 with `{"error":"Recent episode imports unavailable"}`. Start it again.
+  4. `GET /api/arrview/identify` lists `sonarrRecentImports` just before `auth`.
+  5. With the password login on: the route answers 401 without a key, and 200 with the page with an app key (`X-Api-Key`).
+  6. On the iPhone, the Recently Downloaded widget (app 2.1) shows episodes and movies together.
+  7. Roll back to the 2.0 image: nothing to migrate. The route answers 404 again, and the widget shows movies only.
+
+- **A delete or unmonitor reaches only the Sonarr or Radarr its list came from** (decision D212). The server reads its
+  Sonarr and Radarr settings again for every request. If the address or key was changed while a list was open, a delete
+  or unmonitor sent from that list went to the newly set Sonarr or Radarr with the old one's ids, and could delete files
+  there.
+- **The response header.** Every successful `/api/sonarr/*` and `/api/radarr/*` answer, the two pings included, carries
+  `X-ArrView-Source`: an opaque token of 16 to 64 characters of `[A-Za-z0-9_-]` that names the connection (address and
+  key) the server used for that very request. Error answers carry none, and neither do the NZBHydra results the release
+  searches fall back to, nor any route outside those two prefixes.
+- **The token** is an HMAC-SHA256 of the address (trailing slashes ignored) under the API key, with the service name
+  in the message, cut to 32 base64url characters. There is no stored secret, so it stays the same across restarts; it
+  changes with the address or the key, and Sonarr and Radarr have separate tokens. It contains neither the address nor
+  the key. The key is used as the same string the server sends to Sonarr or Radarr, so a key written as a number in a
+  hand-edited `config.json` works as before. **Its limit:** it is a fixed function of the key, so anyone who holds a token and knows or guesses the
+  address can test guesses of the key offline. A long random key leaves nothing practical to guess, but a short or
+  user-chosen key could be recovered from a token. The token goes only to clients that can already call the Sonarr and
+  Radarr routes.
+- **The nine routes** `DELETE /api/sonarr/episodefile/:id`, `PUT /api/sonarr/episode/monitor`,
+  `PUT /api/sonarr/series/:id`, `PUT /api/sonarr/series/:id/season/:season`, `PUT /api/sonarr/series/:id/seasons`,
+  `DELETE /api/sonarr/series/:id`, `DELETE /api/radarr/moviefile/:id`, `DELETE /api/radarr/movie/:id` and
+  `PUT /api/radarr/movie/monitor` take the request header `X-ArrView-Source`. Present and not the current token (an
+  empty value included): 409
+  `{"error":"Sonarr's connection changed after this list was loaded, so nothing was changed. Reload and try again.","code":"source_changed"}`
+  (`Radarr's` on the three Radarr routes), and nothing is sent to Sonarr or Radarr, not even the reads that some of
+  these routes make before they write. The existing 400s and the 503 "not configured" come first, unchanged.
+- **Absent header: unchanged.** The App Store app 2.0, an old browser tab and scripts send no header and keep working.
+  Such clients are not protected by the check: only clients that send the header are (the web app now; the iPhone app
+  once it is updated).
+- **Capability `sourceCheck`**, just before `auth` (which stays last).
+- **The web app, in both themes**, keeps the token on each item of the list it loaded (series, episodes, movies) and
+  sends that item's token on every delete and monitor call; a multi-step action sends one token on every step. On
+  `source_changed` it shows the server's message, adding only which deletes are known to have happened and whether the
+  unmonitor step was not sent or was refused; it reloads the affected list, never retries by itself and never reports
+  success. The season delete, remove show, movie Delete and Unmonitor and Delete and Remove also show the message in a
+  toast, so it stays visible when the reload removes the show or movie and closes its sheet.
+- **An open delete or remove sheet acts only on what it showed when it opened** (the maintainer's rework, after a run
+  against two real Sonarrs and two real Radarrs: an open sheet followed its list when the list re-read, took the new
+  connection's token with it, and its press went through on the new server). Every delete and remove sheet (episode,
+  season, movie with both actions, remove series with both actions; Classic and Modern) keeps, from the moment it
+  opens, the ids, file ids, token(s) and names it shows. Its title and text do not change afterwards and its actions
+  use only that, whatever re-reads happen (the poll timer, a server event, the reload after a refusal); a kept item is
+  never re-tagged with a newer token. A season sheet whose show and episodes came from different connections (one list
+  re-read before the other) sends nothing and shows the same message. After a `source_changed` answer the sheet keeps
+  the message and offers only Cancel; the toast stays as before. To act on the new server, close it and open a new
+  sheet from the reloaded list.
+- A consequence: an open sheet does not learn about changes made while it is open. If Sonarr or Radarr replaced or
+  removed a file meanwhile, Delete and Unmonitor reports an error for that file; close the sheet and open it again.
+- No config key, stored file, dependency, `package.json` or Dockerfile change. `APP_VERSION` stays `2.0`.
+- **Docs:** `docs/API.md` lists `sourceCheck` in the identify example and has a new section, "Source check:
+  `X-ArrView-Source`", between "Season monitoring" and "Webhooks".
+- **Tests:** server 492/492 (419 before), web (vitest) 704/704 (639), e2e 308 passed and 22 skipped in Microsoft Edge on
+  macOS (300 and 22). The earlier figures are quoted from the entry above, not measured again.
+  - New: `tests/source-check.test.js` (73 in the runner's count, 69 subtests and the 4 tests that hold them: the header
+    on every Sonarr and Radarr success and on neither NZBHydra fallback, the nine routes with the header absent,
+    matching, mismatched and empty, the 400 and 503 first, the token across key, address and restart, an alternating
+    config, and a key stored as a number in `config.json`, which works and gets the token of the same key written as a
+    string). What they check about secrecy: neither test key appears in any answer (body or header) or log line they
+    recorded; no token contains a key, its first 16 characters, the address or its path; and no run of six or more
+    digits of the numeric key appears in any answer or log line. Addresses in answers are not checked: `GET /api/config`
+    returns them by design.
+    `tests/web/source-check.test.jsx` (64; 4 of them open a movie sheet before the ArrView identity arrives) and `tests/web/source-header-contract.test.js` (1); and
+    `tests/e2e/source-check.spec.cjs` (8: a delete that goes through and one refused after the fixture switches Sonarr's
+    key, in each theme; and four open sheets whose list re-reads on its own timer before the press: the Modern and
+    Classic episode sheets, the Classic remove-series sheet and the Modern movie sheet's Delete and Remove), with a
+    `POST /__fixture/source` switch in `tests/e2e/fixture.cjs`.
+  - The open-sheet rework's 32 web tests: each sheet kind in both layouts, with the list re-read from the new
+    connection by its poll timer (the same ids under other names) and by a server event (the same data), then a press:
+    nothing reaches the new connection, the title and text are those from the opening, and after the refusal only
+    Cancel is left; the season sheet with only the episodes re-read after opening, and opened when only the episodes or
+    only the series had re-read (nothing sent at all); the confirm sheet keeping its actions after an ordinary failure;
+    and a tagged item never re-tagged.
+  - Changed: the identify capability lists in `tests/queue-routes.test.js`, `tests/env-config.test.js` and
+    `tests/e2e/pwa.spec.cjs` gain `sourceCheck` before `auth`; `tests/sonarr-recent-imports.test.js` checks
+    `sonarrRecentImports` third from last.
+  - **Failing first:** the server tests failed before the server change (419 passed, 72 failed). Before the web change
+    27 web tests failed: 23 on a behaviour assertion, and the 4 that load `src/source.js` themselves (the mixed-token
+    test among them) at that import, because the module did not exist yet. The 4 e2e tests failed before the web change
+    too. The numeric-key test failed before the server keyed the token with the string (an answer held the key in
+    Node's error message) and passes after. The 2 web tests added with it (a delete that fails for another reason
+    beside a refusal, and the season control's partial-progress toast) were written after the web change and passed
+    at once. The open-sheet rework's tests failed first on the code before it: all 32 web tests (668 others passed),
+    each on its own assertion (the press reached the new connection, the sheet's text changed, or an action button was
+    left), and the 4 new e2e tests (the press went through, or an action button was left).
+- **Checked on the merged result**, with two real Sonarr 4.0.20.3014 and two real Radarr 6.4.4.10685 in scratch
+  containers and Microsoft Edge:
+  - a token from the first connection, sent after switching to the second, was refused on all nine routes, and nothing
+    changed on the second;
+  - eight cases with a delete or remove sheet left open across the switch, in both themes, changed nothing on the
+    second connection;
+  - `npm test` 492/492 server and 704/704 web, and e2e 308 passed and 22 skipped. In a first e2e run one foldables
+    scroll-position test failed once; it then passed 20 of 20 alone, and in a full rerun.
+- **Not verified:**
+  - the iPhone app: 2.0 sends no header and must keep working (covered by the "absent" tests, not on a device);
+  - the published images on amd64 and arm64;
+  - a reverse proxy in front of ArrView that might drop or rename custom headers;
+  - Sonarr's and Radarr's key format, and so how hard a token is to guess the key from (the reviews did not assess it);
+  - env-managed services (Docker variables) beyond what `loadConfig()` shows in the code.
+- **Human test plan** (server mode, against test instances: the steps below delete files):
+  1. `curl -i` (or the browser's network panel) shows `X-ArrView-Source` on `GET /api/sonarr/series` and
+     `GET /api/radarr/movies`, different for the two. It is the same after restarting the container, and changes after
+     changing Sonarr's key in Settings. `GET /api/arrview/identify` lists `sourceCheck` before `auth`.
+  2. In each theme: open a show and delete one downloaded episode: it works.
+  3. Open the delete sheet for another downloaded episode, change Sonarr's address or key in another tab, then confirm:
+     the sheet shows "Sonarr's connection changed after this list was loaded, so nothing was changed. Reload and try
+     again." (and a "Delete failed: …" toast with the same text), nothing is deleted on either Sonarr, and the list
+     reloads.
+  4. After the refusal the sheet keeps its message, still names what it named when it opened, and offers only
+     **Cancel**. To retry: press Cancel, wait for the list to refresh, check that the item you mean is the one shown (it
+     now comes from the newly set Sonarr), open a **new** delete sheet from that list and confirm. That delete goes to
+     the newly set Sonarr.
+  5. Repeat step 3 for every delete and remove sheet (episode, season, movie Delete and Unmonitor and Delete and
+     Remove, remove series with both actions), in each theme, but after switching wait until the list has re-read on
+     its own (episodes about 15 s, shows 30 s, movies 60 s) before you press: the sheet's title and text have not
+     changed, the press is refused, nothing changes on either server, and only Cancel is left.
+  6. Remove a show after switching Sonarr's connection to one without that show: the page shows "not found" (Modern) or
+     the card disappears (Classic), and the "Remove failed: …" toast with the server's message is visible. Nothing is
+     removed anywhere.
+  7. The same steps with a movie and Radarr (Delete and Unmonitor, and Delete and Remove).
+  8. A script calling `DELETE /api/sonarr/episodefile/<id>` without the header still works.
+
+- **Finale tags** (decision D225). Sonarr 4 marks an episode's `finaleType` as `series`, `season` or `midseason`. The
+  episode then shows **Series Finale**, **Season Finale** or **Midseason Finale** as a small text tag beside its title:
+  on the show page in both themes (Classic: a muted badge after the title, which on a phone sits under the title;
+  Modern: inside the episode heading) and in Upcoming in both themes (Classic: a badge after the subtitle; Modern: a
+  badge on the thumbnail and a third line in the list). Two or more episodes released together show the highest one:
+  series, then season, then midseason. Screen readers read the tag with the title, and the Modern Upcoming entry's
+  label names it after the time and before the download status. The value is matched without regard to case, against
+  the three names only; a missing or unknown value shows nothing, and Sonarr 3 sends none. Text only, no icon.
+- **Search buttons** (decision D218). A movie that does not show **Download** (downloaded, unmonitored or not yet
+  released) shows **Search** in its place, in Classic's list, posters and small posters and in every Modern place
+  (movie page, list row, the poster overlays). It sends the same `MoviesSearch` as Download, with the same spinner,
+  disabled state and toasts. A downloaded episode gets **Search** (Sonarr's `EpisodeSearch`, with the same toasts as
+  the episode's Download) and **Interactive search** (the release list) beside its delete button, in both themes.
+  The icon is the circular arrows (`arrows-clockwise`), already in the app; the magnifying glass stays on Interactive
+  search and the search fields. Text buttons are grey, not amber. Nothing destructive is sent, and these requests
+  carry no `X-ArrView-Source`.
+- **Double episodes: one delete per file.** A double episode (two episodes held in one file) was deleted with one
+  `DELETE /api/sonarr/episodefile/:id` per episode; the second failed on a real Sonarr because the file was gone, that
+  episode was not unmonitored, Sonarr grabbed it again, and the app said some deletes failed. Now each distinct file
+  is deleted once, every episode that shared a deleted file is unmonitored, and the counts in messages count files.
+  The single-episode delete sheet for a shared file names the other episode(s) ("The same file holds “…” (S01E03), so
+  it is unmonitored too."), from what it captured when it opened, and its toast says how many episodes were
+  unmonitored. The season delete benefits the same way. Job 015's rules hold: the sheet acts only on what it
+  captured, every delete and the unmonitor step carry the one token taken first, and if the captured episodes carry
+  different tokens nothing is sent.
+- **axios 1.21.1 → 1.22.0** for the advisory GHSA-26pv-57r2-4g6r (reported by `npm audit`). `package.json` now asks
+  for `^1.22.0`. axios 1.22.0 no longer depends on `proxy-from-env` (it moved the proxy lookup into its own code), so
+  `proxy-from-env` left the lockfile with it; no other dependency changed. This is a dependency change, for the risk
+  review. The server's redirect guard, which relies on axios's proxy hook, still passes its tests
+  (`tests/upstream-redirects.test.js`).
+- No server route, config key, stored file or capability change. `APP_VERSION` stays `2.0`.
+- **Tests:** server 493/493 (492 before), web (vitest) 742/742 (704), e2e 328 passed and 22 skipped in Microsoft Edge on macOS
+  (308 and 22). The earlier figures are quoted from the entry above, not measured again.
+  - New: `tests/dependency-floor.test.js` gains one test (axios 1.22.0 or later within 1.x, in the lockfile and
+    `package.json`); `tests/web/finale.test.jsx` (9), `tests/web/search-buttons.test.jsx` (11),
+    `tests/web/double-episode.test.jsx` (18); `tests/e2e/finale-search.spec.cjs` (20, both themes: the tags, no sideways
+    scrolling at 305, 320, 377, 461 and 1280 px with the Classic phone grid kept, movie and episode Search, Interactive
+    search, and a double episode deleted from its own sheet and with its season), with a `POST /__fixture/library`
+    scenario in `tests/e2e/fixture.cjs` (the default keeps every earlier answer).
+  - Changed, because a downloaded episode or movie now has Search (and an episode Interactive search):
+    `tests/web/a11y-names.test.jsx` (two Interactive search buttons can now be on a page),
+    `tests/web/modern-movies.test.jsx` (the movie page's focus order gains Search), `tests/e2e/modern.spec.cjs` (the
+    show page's focus order gains Search and Interactive search on the downloaded episode) and
+    `tests/e2e/mobile.spec.cjs` (it opens the missing episode's Interactive search by its row).
+  - **Failing first:** the axios test failed on the lockfile's 1.21.1 until the update. With the tests in and no
+    production change, 38 of the new web tests failed, each on its own assertion, and all 20 new e2e tests failed;
+    every other test passed. After the finale tags 29 web tests still failed, after the Search buttons 18 (the double
+    episode ones), and none after the delete change.
+- **Checked on the merged result**, with a real Sonarr 4.0.20.3014 (two shows with its own metadata) and a real Radarr
+  6.4.4.10685 in scratch containers, in Microsoft Edge:
+  - Sonarr sends `finaleType` as `series`, `season` and `midseason`, in the episode list and in the calendar;
+  - in both themes every row of the seasons checked showed exactly the tag Sonarr's data calls for, and Upcoming showed
+    one Series Finale tag for episodes released together (their dates moved into the window it shows);
+  - Search on a downloaded episode, a downloaded movie and an unmonitored movie without a file reached Sonarr or Radarr
+    as `EpisodeSearch` or `MoviesSearch` for that item;
+  - a double episode deleted from its own sheet and with its season: one delete per file, every episode in it
+    unmonitored, no failure message.
+  - `npm test` 493/493 server and 742/742 web, and e2e 328 passed and 22 skipped.
+- **Not verified:**
+  - what Sonarr or Radarr then do with such a search (whether they grab an upgrade or a replacement), and a not yet
+    released movie on a real Radarr;
+  - that axios 1.22 fixes GHSA-26pv-57r2-4g6r (taken from the `npm audit` report);
+  - the published images on amd64 and arm64;
+  - a phone or foldable device, as opposed to emulated widths.
+- **Human test plan** (on a test install with Sonarr 4 and Radarr; step 6 deletes a file):
+  1. Open a show with a season finale in each theme. The episode shows **Season Finale** beside its title (likewise
+     **Series Finale** and **Midseason Finale** where Sonarr marks them). A screen reader reads it with the title. A
+     show from Sonarr 3, or an episode without a finale, shows nothing.
+  2. Upcoming, in each theme (Modern: thumbnails and list): an episode that is a finale shows the tag. Two or more
+     episodes released together show the highest one (series, then season, then midseason). VoiceOver reads it in the
+     entry's label.
+  3. On a phone (or 320 px wide) and on a foldable's cover screen, steps 1 and 2 show no sideways scrolling, and the tag
+     is not cut off.
+  4. Movies, in each theme and every view (Classic list, posters and small posters; Modern page, list and both poster
+     views with the hover overlay): a downloaded, an unmonitored and a not yet released movie show **Search** where a
+     missing one shows **Download**. Search shows the same toast as Download and starts a search in Radarr (Radarr's
+     Activity / Tasks). The small-poster overlay shows an icon (circular arrows, not a magnifying glass) labelled
+     "Search".
+  5. A downloaded episode shows **Search** and **Interactive search** beside the delete button, in each theme. Search
+     starts an episode search in Sonarr. Interactive search lists releases.
+  6. A double episode (one file holding two episodes; for example a two-part premiere): open the delete sheet of one
+     half. It says the same file holds the other episode. Confirm: the file is deleted once, both episodes are
+     unmonitored in Sonarr, no failure message appears, and Sonarr does not grab the episode again. Then delete a whole
+     season holding a double episode: the same, with no "Some deletes failed" message.
+  7. Job 015's rule still holds: open the sheet of step 6, switch Sonarr's key in Settings in another tab, confirm. The
+     press is refused, nothing is deleted, and only Cancel is left.
+  8. `npm ls axios` in the image or the source shows a version at or above 1.22.0 and below 2.0.0.
+
 ## 2.0 — The public release: version 2.0, and the documentation rewritten for the people who run ArrView
 
 - **Version 2.0.** `APP_VERSION` is `2.0`. It builds on 1.9A24, which had already gone out as `latest` under its own

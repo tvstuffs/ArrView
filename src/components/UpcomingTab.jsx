@@ -1,5 +1,6 @@
 import useUpcoming from '../hooks/useUpcoming'
 import { groupByDay, timeText } from '../upcoming'
+import { finaleLabel } from '../finale'
 import { Poster } from './MediaControls'
 
 // Re-exported so existing imports keep working; the logic lives in src/upcoming.js.
@@ -29,8 +30,10 @@ export default function UpcomingTab({ config, onShow, onMovie }) {
       {day.entries.map(entry => {
         const movie = entry.kind === 'movie'
         const target = movie ? entry.movieId : entry.seriesId
+        const finale = finaleLabel(entry.finale)
         return <button className="card upcoming-row" key={entry.key} onClick={() => (movie ? onMovie?.(entry.movieId) : onShow?.(entry.seriesId))} disabled={!target}>
           <Poster media={(movie ? entry.movie : entry.series) || {}} /><span className="upcoming-info"><strong>{entry.title}</strong><span>{subtitle(entry)}</span>
+            {finale && <span className="badge badge-muted upcoming-finale">{finale}</span>}
             {!movie && <time dateTime={new Date(entry.at).toISOString()}>{timeText(entry.at)}</time>}
             <span className="badge badge-muted">{badgeText(entry)}</span></span>
         </button>

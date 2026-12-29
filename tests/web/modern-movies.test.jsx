@@ -184,7 +184,8 @@ test('movie page actions in order with the listed labels; Download only when app
   first.unmount()
   page('11')
   await screen.findByRole('heading', { level: 1, name: 'Movie One' })
-  expect(names()).toEqual(['Back to Movies', 'Interactive Search', 'Monitored: Movie One', 'Delete…'])
+  // D218 (job 016): a movie without Download shows Search in its place.
+  expect(names()).toEqual(['Back to Movies', 'Search', 'Interactive Search', 'Monitored: Movie One', 'Delete…'])
 })
 test('movie page Download posts MoviesSearch; Interactive Search opens the existing modal', async () => {
   const fetchMock = stubFetch({ '/api/radarr/command': () => reply({}), '/api/radarr/release': () => reply([]) }); const toast = vi.fn(); page('12', toast)

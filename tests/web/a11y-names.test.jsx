@@ -59,7 +59,8 @@ test('show rows, seasons and episodes keep their accessible names', async () => 
   await screen.findByRole('button', { name: 'Delete and unmonitor Pilot' })
   expect(screen.getByRole('button', { name: 'Delete and unmonitor Pilot' })).toHaveAttribute('title', 'Delete from disk and unmonitor')
   expect(screen.getByRole('button', { name: 'Show episode description' })).toHaveAttribute('aria-expanded', 'false')
-  expect(screen.getByRole('button', { name: 'Interactive search — pick a release manually' })).toBeInTheDocument()
+  // D218 (job 016): a downloaded episode has Interactive search too, so the missing and the downloaded rows each have one.
+  expect(screen.getAllByRole('button', { name: 'Interactive search — pick a release manually' }).length).toBeGreaterThan(0)
   expect(screen.getByRole('button', { name: 'Search for all missing episodes' })).toHaveAttribute('title', 'Search for all missing episodes')
   expect(screen.getByRole('button', { name: 'Delete downloaded files in Season 1' })).toHaveAttribute('title', 'Delete downloaded files in Season 1')
   expect(screen.getByRole('button', { name: 'Remove Show from Sonarr' })).toHaveAttribute('title', 'Remove Show from Sonarr')

@@ -121,6 +121,8 @@
 }
 .ep-num { width: 70px; flex-shrink: 0; font-variant-numeric: tabular-nums; }
 .ep-title { flex: 1; font-size: 13px; }
+/* D225: the finale tag follows the title and never shrinks or ellipsises. */
+.ep-finale { flex-shrink: 0; white-space: nowrap; }
 .ep-right {
   display: flex;
   align-items: center;

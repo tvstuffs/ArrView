@@ -32,6 +32,7 @@ opening each app in turn. It is also the server for the
 
 ## Contents
 
+- [What's new in 2.1](#whats-new-in-21)
 - [What's new in 2.0](#whats-new-in-20)
 - [Screenshots](#screenshots)
 - [Quick start](#quick-start)
@@ -51,6 +52,23 @@ opening each app in turn. It is also the server for the
 - [Credits](#credits)
 
 ---
+
+## What's new in 2.1
+
+2.1 adds:
+
+- **Finale tags:** a series finale, a season finale or a midseason finale is tagged beside the episode's title on the
+  show page and in Upcoming.
+- **Search for movies without Download:** a downloaded, unmonitored or not yet released movie shows **Search** where a
+  missing one shows **Download**. A downloaded episode gets **Search** and **Interactive search** beside its delete
+  button.
+- **Double episodes:** deleting an episode whose file holds two episodes deletes the file once and unmonitors both, so
+  Sonarr does not grab it again.
+- **A security update:** axios, the library the server uses to reach Sonarr, Radarr, SABnzbd and NZBHydra, is updated
+  for a security advisory.
+- **A delete or unmonitor reaches only the Sonarr or Radarr its list came from,** and an open delete sheet acts only on
+  what it showed when it opened.
+- **The iPhone and iPad widget's recent episode imports** need 2.1.
 
 ## What's new in 2.0
 
@@ -336,8 +354,10 @@ choice is kept in that browser.
   Ended, and sorting by name, most missing or newest.
 - A count of missing episodes for each show and for the library.
 - A page for every show: its artwork, details and progress, and each season's episodes with their stills, air dates,
-  descriptions and status, including what is downloading now.
-- Searches: the whole show's missing episodes, a season or one episode. When every aired episode of a season is wanted, the season is
+  descriptions and status, including what is downloading now. Series, season and midseason finales are tagged beside
+  the episode's title.
+- Searches: the whole show's missing episodes, a season or one episode; a downloaded episode can be searched again or
+  have a release picked. When every aired episode of a season is wanted, the season is
   searched with Sonarr's own season search, so a season pack can be taken; otherwise the wanted episodes are searched
   one by one. A season's **Search N Missing** counts the monitored aired episodes without a file, and says how many
   missing ones it leaves out as unmonitored.
@@ -363,7 +383,8 @@ choice is kept in that browser.
 - Every movie as a poster, in a table or in a list, with a search box, the filters All, Downloaded, Missing and
   Monitored, and sorting by name, newest, recently added or recently downloaded.
 - A page for every movie: its artwork and details, the file's quality and size, monitoring, and the release list.
-- **Download All Missing**, and a download button for each available movie without a file.
+- **Download All Missing**, and a download button for each available movie without a file, and **Search** for the
+  others.
 - **Delete and Unmonitor** keeps the movie in Radarr; **Delete and Remove from Radarr** removes it and its files.
   Each asks first.
 - Add a movie: search, then choose the quality profile and root folder.
@@ -372,7 +393,8 @@ choice is kept in that browser.
 ### Upcoming
 
 Episodes and movie releases from yesterday to 14 days ahead, in your time zone. Movies are listed by their digital
-and physical release dates; a cinema date alone is not listed. It needs Sonarr or Radarr.
+and physical release dates; a cinema date alone is not listed. It needs Sonarr or Radarr. Series, season and
+midseason finales are tagged.
 
 ### Search (NZBHydra)
 
@@ -499,10 +521,9 @@ address you must re-enter its key. How scripts can read and save the configurati
 ArrView can ask for a password. It is **off by default**: with no password set
 nothing changes anywhere.
 
-> **The ArrView iPhone and iPad app cannot sign in yet.** Turning the login on makes
-> it fail (cleanly, with a 401) until an app update adds it. Webhooks from
-> Sonarr and Radarr keep working. Do not turn the login on if you rely on the
-> app.
+> **The ArrView iPhone and iPad app signs in from version 2.0.** It asks for the password once, then uses an
+> app key of its own. Older versions of the app cannot sign in: with the login on, they fail (cleanly, with a 401),
+> so update the app before you turn it on. Webhooks from Sonarr and Radarr keep working.
 
 **What it protects.** With a password set, one gate in front of every `/api`
 route answers `401` to anyone who is not signed in. Reads need sign-in too. What
@@ -669,9 +690,8 @@ can sign in, and the log points here; either procedure fixes it.
 4. Start the container. The login is off until you act.
 5. Open Settings and set a new password.
 
-Not built yet: signing in from the iPhone and iPad app, reading without signing in
-from the local network, identity headers from a proxy such as Tailscale Serve, and
-a Host allow-list. Keep ArrView off the public internet until they exist.
+Not built yet: reading without signing in from the local network, identity headers
+from a proxy such as Tailscale Serve, and a Host allow-list. Keep ArrView off the public internet until they exist.
 
 ## Webhooks: instant updates (optional)
 
@@ -777,7 +797,11 @@ refused.
 [ArrView for iPhone and iPad](https://apps.apple.com/app/arrview/id6780331546) is free on the App Store. It can
 connect through this server, or straight to your apps with **Connect Directly**. Through the server, it finds
 ArrView on your network by itself, over Bonjour (mDNS), and refreshes at once when [webhooks](#webhooks-instant-updates-optional)
-are set up. While the password login is on, the app cannot connect through the server yet.
+are set up. With the password login on, the app (2.0 or later) asks for the password once and then uses an app key of
+its own, which Settings lists with the other keys.
+
+Its Recently Downloaded widget shows episodes and movies together. Through the server, episodes need ArrView 2.1 or
+later; with 2.0 it shows movies only.
 
 > **Auto-discovery requires host networking.** The container advertises
 > itself over Bonjour/mDNS so the app can find it on the network

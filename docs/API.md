@@ -14,7 +14,8 @@ All routes answer JSON. In the examples, `http://arrview.example:7777` stands fo
 ```json
 { "app": "arrview", "version": "2.0",
   "capabilities": ["pwa", "ping", "health", "movieDelete", "seriesMonitor", "historyLimit", "sonarrQueue", "radarrQueue",
-                   "episodeStills", "calendarStills", "radarrCalendar", "seasonMonitor", "seasonMonitorFrom", "auth"],
+                   "episodeStills", "calendarStills", "radarrCalendar", "seasonMonitor", "seasonMonitorFrom",
+                   "sonarrRecentImports", "sourceCheck", "auth"],
   "auth": false,
   "services": { "sabnzbd": true, "sonarr": true, "radarr": true, "nzbhydra": false },
   "bonjour": { "state": "advertising" } }
@@ -104,7 +105,7 @@ Grouped by app. The detailed sections below cover the routes whose behaviour is 
 | Area | Routes |
 |---|---|
 | Server | `GET /api/arrview/identify`, `GET /api/health`, `GET /api/<service>/ping`, `GET /api/events`, `GET /api/config`, `POST /api/config`, `POST /api/test/<service>` |
-| Sonarr | `GET /api/sonarr/series`, `POST /api/sonarr/series`, `PUT /api/sonarr/series/:id`, `DELETE /api/sonarr/series/:id`, `GET /api/sonarr/series/:id/episodes`, `PUT /api/sonarr/series/:id/season/:season`, `PUT /api/sonarr/series/:id/seasons`, `PUT /api/sonarr/episode/monitor`, `DELETE /api/sonarr/episodefile/:id`, `GET /api/sonarr/calendar`, `GET /api/sonarr/queue`, `GET /api/sonarr/release`, `POST /api/sonarr/release`, `POST /api/sonarr/command`, `GET /api/sonarr/command/:id`, `GET /api/sonarr/lookup`, `GET /api/sonarr/qualityprofiles`, `GET /api/sonarr/rootfolders` |
+| Sonarr | `GET /api/sonarr/series`, `POST /api/sonarr/series`, `PUT /api/sonarr/series/:id`, `DELETE /api/sonarr/series/:id`, `GET /api/sonarr/series/:id/episodes`, `PUT /api/sonarr/series/:id/season/:season`, `PUT /api/sonarr/series/:id/seasons`, `PUT /api/sonarr/episode/monitor`, `DELETE /api/sonarr/episodefile/:id`, `GET /api/sonarr/calendar`, `GET /api/sonarr/queue`, `GET /api/sonarr/history/recent-imports`, `GET /api/sonarr/release`, `POST /api/sonarr/release`, `POST /api/sonarr/command`, `GET /api/sonarr/command/:id`, `GET /api/sonarr/lookup`, `GET /api/sonarr/qualityprofiles`, `GET /api/sonarr/rootfolders` |
 | Radarr | `GET /api/radarr/movies`, `POST /api/radarr/movie`, `DELETE /api/radarr/movie/:id`, `PUT /api/radarr/movie/monitor`, `DELETE /api/radarr/moviefile/:id`, `GET /api/radarr/calendar`, `GET /api/radarr/queue`, `GET /api/radarr/history/recent-imports`, `GET /api/radarr/release`, `POST /api/radarr/release`, `POST /api/radarr/command`, `GET /api/radarr/lookup`, `GET /api/radarr/qualityprofiles`, `GET /api/radarr/rootfolders` |
 | SABnzbd | `GET /api/sabnzbd/queue`, `GET /api/sabnzbd/history`, `POST /api/sabnzbd/action`, `POST /api/sabnzbd/addurl` |
 | NZBHydra | `GET /api/nzbhydra/search`, `GET /api/nzbhydra/status` |
@@ -165,6 +166,20 @@ movie library. A client limits the result to 12 distinct movies that are still d
 rebuilt from the library. On a server without this route a client gets 404 (or the app's HTML): it should keep its
 previous data and report the missing route, not fall back to the whole library.
 
+## Recent episode imports: `GET /api/sonarr/history/recent-imports?page=1`
+
+The Sonarr twin of the route above, for the iPhone and iPad app's Recently Downloaded widget. Only pages 1 to 3 are
+allowed. Each request asks Sonarr for 20 history records with `eventType=3` (downloadFolderImported), with the series
+and the episode embedded, newest first. Sonarr's answer is capped at 512 KiB and redirects are refused. Each record
+holds only `episodeId`, `seriesId`, `date`, `eventType`, `episode`
+(`{ id, seriesId, seasonNumber, episodeNumber, title, hasFile, episodeFileId }`) and `series` (`{ id, title, images }`,
+where `images` holds at most the first poster as `{ coverType, url, remoteUrl }`); each is `null` when Sonarr has none.
+Sonarr 4 gives history posters no `url`, so a poster may hold only `coverType` and an absolute `remoteUrl`.
+There are no file paths, release names, overviews or download ids. Errors return
+`{ "error": "Recent episode imports unavailable" }` with the statuses of the queue routes. Capability:
+`sonarrRecentImports`. A server without the route (2.0 and earlier) answers 404, or the app's HTML on old releases; a
+client then shows its movies alone and says the server needs an update.
+
 ## Episodes and their stills
 
 `GET /api/sonarr/series/:id/episodes` asks Sonarr with `includeImages=true`, and the calendar with
@@ -185,6 +200,41 @@ previous data and report the missing route, not fall back to the whole library.
 
 Each of these makes a fixed, small number of requests to Sonarr (at most five), however many seasons the show has. When only some episodes could
 be changed, the answer is an error that says which part was done.
+
+## Source check: `X-ArrView-Source`
+
+The server reads its Sonarr and Radarr settings again for every request, so the address or key can change while a
+client has a list open. Without a check, a delete sent with ids from the old list would go to the new Sonarr or Radarr,
+where the same ids can mean other shows, movies or files. Capability `sourceCheck`.
+
+- Every successful Sonarr and Radarr answer (the `/api/sonarr/*` and `/api/radarr/*` routes, the two pings included)
+  carries the response header `X-ArrView-Source`: an opaque token of 16 to 64 characters of `[A-Za-z0-9_-]` that names
+  the connection (address and API key) the server used for that very request. It changes when the address or the key
+  changes, stays the same across restarts, contains neither the address nor the key, and Sonarr and Radarr have
+  separate tokens. The NZBHydra results that the release searches return when Sonarr or Radarr found nothing carry no
+  token, and no error answer carries one.
+- A client keeps the token with the data it came with and sends it back as the request header `X-ArrView-Source` on
+  these nine routes: `DELETE /api/sonarr/episodefile/:id`, `PUT /api/sonarr/episode/monitor`,
+  `PUT /api/sonarr/series/:id`, `PUT /api/sonarr/series/:id/season/:season`, `PUT /api/sonarr/series/:id/seasons`,
+  `DELETE /api/sonarr/series/:id`, `DELETE /api/radarr/moviefile/:id`, `DELETE /api/radarr/movie/:id` and
+  `PUT /api/radarr/movie/monitor`.
+- When the header is present and does not match the current connection (an empty value included), the answer is 409
+  and nothing is sent to Sonarr or Radarr:
+
+  ```json
+  {"error":"Sonarr's connection changed after this list was loaded, so nothing was changed. Reload and try again.","code":"source_changed"}
+  {"error":"Radarr's connection changed after this list was loaded, so nothing was changed. Reload and try again.","code":"source_changed"}
+  ```
+
+  The usual checks come first: an invalid id still answers 400, and a service that is not set up still answers 503.
+- Without the header the nine routes behave as before, so older clients and scripts keep working.
+- A client that gets `source_changed` loads its list again and does not retry by itself; the person checks the
+  reloaded list and acts again from it.
+
+For example, `curl -i http://arrview.example:7777/api/sonarr/series` shows a header such as
+`X-ArrView-Source: Zk3p0Qm7xR2vT8yL4aN6cW1eH9uJ5sDb`, and
+`curl -X DELETE -H 'X-ArrView-Source: Zk3p0Qm7xR2vT8yL4aN6cW1eH9uJ5sDb' http://arrview.example:7777/api/sonarr/episodefile/42`
+deletes the file only while Sonarr's address and key are still the ones that answered the list.
 
 ## Webhooks
 

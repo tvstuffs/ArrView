@@ -2,6 +2,7 @@ import { createContext, useContext, useState, useCallback, useEffect, useMemo } 
 import { checkedFetch } from '../../actions'
 import { apiFetch } from '../../api'
 import { useVisiblePolling, useServerEvents } from '../../hooks/lifecycle'
+import { readSource, tagSource } from '../../source'
 
 const Library = createContext(null)
 
@@ -18,7 +19,7 @@ export function LibraryProvider({ children }) {
       const r = await apiFetch('/api/sonarr/series')
       if (!r.ok) throw new Error((await r.json()).error)
       const data = await r.json()
-      setState(s => ({ ...s, series: Array.isArray(data) ? data : [], seriesError: null }))
+      setState(s => ({ ...s, series: Array.isArray(data) ? tagSource(data, readSource(r)) : [], seriesError: null }))
     } catch (e) { setState(s => ({ ...s, seriesError: e.message || 'Request failed' })) }
   }, [])
   const fetchMovies = useCallback(async () => {
@@ -26,7 +27,7 @@ export function LibraryProvider({ children }) {
       const r = await apiFetch('/api/radarr/movies')
       if (!r.ok) throw new Error((await r.json()).error)
       const data = await r.json()
-      setState(s => ({ ...s, movies: Array.isArray(data) ? data : [], moviesError: null }))
+      setState(s => ({ ...s, movies: Array.isArray(data) ? tagSource(data, readSource(r)) : [], moviesError: null }))
     } catch (e) { setState(s => ({ ...s, moviesError: e.message || 'Request failed' })) }
   }, [])
   const value = useMemo(() => ({ ...state, fetchSeries, fetchMovies }), [state, fetchSeries, fetchMovies])

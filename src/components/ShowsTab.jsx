@@ -8,6 +8,8 @@ import { usePreference, textPreference, oneOf, idList } from '../hooks/usePrefer
 import { useServerEvents, useVisiblePolling } from '../hooks/lifecycle'
 import { mainSeasonCounts, completenessTone, seasonMonitoring, seasonSearchPlan, showMonitoring, unmonitoredMissing } from '../media'
 import { apiFetch } from '../api'
+import { readSource, tagSource } from '../source'
+import { finaleLabel } from '../finale'
 import AddMediaModal from './AddMediaModal.jsx'
 import EpisodeSearchModal from './EpisodeSearchModal.jsx'
 
@@ -17,13 +19,14 @@ const STATUS_BADGE = {
   upcoming:   'badge-muted',
 }
 
-function EpisodeRow({ ep, onSearch, onInteractiveSearch, onDelete, onRefresh }) {
+function EpisodeRow({ ep, episodes, onSearch, onInteractiveSearch, onDelete, onRefresh }) {
   const [showInfo, setShowInfo]         = useState(false)
   const [confirmDelete, setConfirmDelete] = useState(false)
   const downloaded = ep.hasFile
   const airDate = ep.airDateUtc ? new Date(ep.airDateUtc) : null
   const hasAired = airDate && airDate < new Date()
   const isMissing = !downloaded && hasAired
+  const finale = finaleLabel(ep.finaleType)
 
   return (
     <div className={`episode-row-wrap ${isMissing ? 'episode-missing' : downloaded ? 'episode-downloaded' : ''}`}>
@@ -32,6 +35,7 @@ function EpisodeRow({ ep, onSearch, onInteractiveSearch, onDelete, onRefresh }) 
           S{String(ep.seasonNumber).padStart(2,'0')}E{String(ep.episodeNumber).padStart(2,'0')}
         </span>
         <span className="ep-title truncate" title={ep.title}>{ep.title}</span>
+        {finale && <span className="badge badge-muted text-xs ep-finale">{finale}</span>}
         {ep.overview && (
           <button
             className={`btn-ep-info ${showInfo ? 'active' : ''}`}
@@ -48,6 +52,12 @@ function EpisodeRow({ ep, onSearch, onInteractiveSearch, onDelete, onRefresh }) 
           {downloaded ? (
             <>
               <span className="badge badge-success text-xs"><Icon name="check" />Downloaded</span>
+              <button className="btn btn-secondary btn-xs" onClick={() => onSearch(ep.id)}>
+                <Icon name="arrows-clockwise" /> Search
+              </button>
+              <button className="btn btn-icon" onClick={() => onInteractiveSearch(ep)} aria-label="Interactive search — pick a release manually" title="Interactive search — pick a release manually">
+                <Icon name="magnifying-glass" />
+              </button>
               <button className="btn btn-icon btn-icon-danger" onClick={() => setConfirmDelete(true)}
                 aria-label={`Delete and unmonitor ${ep.title}`} title="Delete from disk and unmonitor"><Icon name="trash" /></button>
             </>
@@ -65,7 +75,7 @@ function EpisodeRow({ ep, onSearch, onInteractiveSearch, onDelete, onRefresh }) 
           )}
         </div>
       </div>
-      {confirmDelete && <EpisodeDeleteSheet ep={ep} onDelete={() => onDelete(ep)}
+      {confirmDelete && <EpisodeDeleteSheet ep={ep} episodes={episodes} onDelete={onDelete}
         onClose={() => { setConfirmDelete(false); onRefresh() }} />}
       {showInfo && ep.overview && (
         <div className="ep-overview">{ep.overview}</div>
@@ -90,7 +100,7 @@ function ShowCard({ show, onToast, sonarrUrl, nzbhydraUrl, onRemoved, expanded, 
     try {
       const r = await apiFetch(`/api/sonarr/series/${show.id}/episodes`)
       const data = await r.json()
-      setEpisodes(Array.isArray(data) ? data : [])
+      setEpisodes(Array.isArray(data) ? tagSource(data, readSource(r)) : [])
     } catch {
       setEpisodes(prev => prev ?? [])
     }
@@ -112,12 +122,13 @@ function ShowCard({ show, onToast, sonarrUrl, nzbhydraUrl, onRemoved, expanded, 
     try { await actions.searchSeries(show) } finally { setSearching(false) }
   }
 
-  async function deleteSeasonFiles(sn) {
-    try { await actions.deleteSeasonFiles(sn, episodes) } finally { await fetchEpisodes() }
+  // The sheets pass what they captured when they opened (D212).
+  async function deleteSeasonFiles(sn, seasonEpisodes, seasonShow) {
+    try { await actions.deleteSeasonFiles(sn, seasonEpisodes, seasonShow) } finally { await fetchEpisodes() }
   }
 
-  async function removeSeries(deleteFiles) {
-    await actions.removeSeries(show, deleteFiles)
+  async function removeSeries(heldShow, deleteFiles) {
+    await actions.removeSeries(heldShow, deleteFiles)
     onRemoved()
   }
 
@@ -199,7 +210,7 @@ function ShowCard({ show, onToast, sonarrUrl, nzbhydraUrl, onRemoved, expanded, 
 
       {confirmRemoveSeries && <RemoveSeriesSheet show={show} onRemove={removeSeries}
         onClose={() => setConfirmRemoveSeries(false)} />}
-      {confirmSeasonDelete !== null && <SeasonDeleteSheet show={show} season={confirmSeasonDelete} onDelete={deleteSeasonFiles}
+      {confirmSeasonDelete !== null && <SeasonDeleteSheet show={show} season={confirmSeasonDelete} episodes={episodes} onDelete={deleteSeasonFiles}
         onClose={() => { setConfirmSeasonDelete(null); fetchEpisodes() }} />}
       {expanded && (
         <div className="show-episodes">
@@ -260,10 +271,11 @@ function ShowCard({ show, onToast, sonarrUrl, nzbhydraUrl, onRemoved, expanded, 
                     <EpisodeRow
                       key={ep.id}
                       ep={ep}
+                      episodes={episodes}
                       onSearch={actions.searchEpisode}
                       onInteractiveSearch={setInteractiveEp}
                       onRefresh={fetchEpisodes}
-                      onDelete={async episode => { await actions.deleteEpisode(episode); fetchEpisodes() }}
+                      onDelete={async (episode, sharing) => { await actions.deleteEpisode(episode, sharing); fetchEpisodes() }}
                     />
                   ))}
                 </div>
@@ -299,7 +311,7 @@ export default function ShowsTab({ onToast, sonarrUrl, nzbhydraUrl, onUpcoming, 
       const r = await apiFetch('/api/sonarr/series')
       if (!r.ok) throw new Error((await r.json()).error)
       const data = await r.json()
-      setSeries(Array.isArray(data) ? data : [])
+      setSeries(Array.isArray(data) ? tagSource(data, readSource(r)) : [])
       setError(null)
     } catch (e) {
       setError(e.message)

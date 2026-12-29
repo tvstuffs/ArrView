@@ -71,6 +71,9 @@ input, select { font: inherit; }
   .ep-num { width: auto; grid-column: 1; }
   .ep-title { grid-column: 2; white-space: normal; overflow-wrap: anywhere; }
   .btn-ep-info { grid-column: 3; }
+  /* The number, title and info button keep the first row; a finale tag goes under the title, so it never takes column 3. */
+  .ep-num, .ep-title, .btn-ep-info { grid-row: 1; }
+  .ep-finale { grid-column: 2; grid-row: 2; justify-self: start; }
   .ep-right { grid-column: 1 / -1; justify-content: flex-start; gap: 6px; }
   .ep-overview { padding: 8px; }
   .queue-item-header { flex-wrap: wrap; }

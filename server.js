@@ -100,7 +100,7 @@ const CONFIG_FILE = path.join(CONFIG_DIR, 'config.json');
 // Pre-2.0 track: each build increments the A number (1.9A1, 1.9A2, ...). The label
 // is display text; clients detect features through `capabilities`, never by
 // comparing versions (1.9A1 sorts below 1.10.2 as numbers).
-const APP_VERSION = '2.0';
+const APP_VERSION = '2.1';
 
 // ── Password login (optional, off by default) ────────────────────────────────
 // All of it lives in this file (the Dockerfile copies only server.js). State is in memory, read once from
@@ -1020,6 +1020,7 @@ app.get('/api/:service/ping', async (req, res) => {
         throw new Error('Invalid service response');
       }
     }
+    if (service === 'sonarr' || service === 'radarr') res.set(SOURCE_HEADER, sourceToken(service, url, apikey));
     res.json({ status: 'ok' });
   } catch (_) {
     // Do not return upstream URLs, credentials or Axios request details.
@@ -1287,7 +1288,7 @@ app.get('/api/arrview/identify', (req, res) => {
     app: 'arrview',
     version: APP_VERSION,
     capabilities: ['pwa', 'ping', 'health', 'movieDelete', 'seriesMonitor', 'historyLimit',
-      'sonarrQueue', 'radarrQueue', 'episodeStills', 'calendarStills', 'radarrCalendar', 'seasonMonitor', 'seasonMonitorFrom', 'auth'],
+      'sonarrQueue', 'radarrQueue', 'episodeStills', 'calendarStills', 'radarrCalendar', 'seasonMonitor', 'seasonMonitorFrom', 'sonarrRecentImports', 'sourceCheck', 'auth'],
     auth: auth.mode !== 'off',
     services,
     bonjour: { ...bonjourStatus },
@@ -1609,20 +1610,49 @@ const singleOrAbsent = value => value === undefined || typeof value === 'string'
 const invalidId = res => res.status(400).json({ error: 'Invalid id' });
 const invalidQuery = res => res.status(400).json({ error: 'Invalid query' });
 
+// ── Source check (D212) ───────────────────────────────────────────────────────
+// The config is read from disk on every request, so Sonarr's or Radarr's connection can change while a client has a list open.
+// Every successful Sonarr and Radarr answer carries X-ArrView-Source, a token naming the connection (address and key) that very
+// request used. The nine delete and monitor routes refuse a request whose X-ArrView-Source is present and not the current token
+// (409 source_changed, nothing sent upstream); without the header they behave as before. The token is an HMAC of the address
+// under the key, cut to 32 base64url characters: stable across restarts, different for Sonarr and Radarr, with no stored secret.
+// It does not contain the address or the key, but anyone holding one can test guesses of the key offline, so it is only as hard
+// to guess from as the key itself. The key is used as String(apikey), the same string axios sends upstream, so a key written as
+// a number in a hand-edited config.json works as before (and a string key keeps its token).
+function sourceToken(service, url, apikey) {
+  return crypto.createHmac('sha256', String(apikey))
+    .update(`arrview-source-v1\n${service}\n${String(url).replace(/\/+$/, '')}`)
+    .digest('base64url')
+    .slice(0, 32);
+}
+const SOURCE_HEADER = 'X-ArrView-Source';
+const SOURCE_SERVICE_NAMES = { sonarr: 'Sonarr', radarr: 'Radarr' };
+// Answers 409 and returns true when the request names another connection than `source`. An empty value is present too, and
+// a header sent twice arrives joined as `a, b`, which never equals a token.
+function sourceRefused(req, res, service, source) {
+  const sent = req.headers['x-arrview-source'];
+  if (sent === undefined || sent === source) return false;
+  res.status(409).json({
+    error: `${SOURCE_SERVICE_NAMES[service]}'s connection changed after this list was loaded, so nothing was changed. Reload and try again.`,
+    code: 'source_changed',
+  });
+  return true;
+}
+
 // ── Sonarr ────────────────────────────────────────────────────────────────────
 
 function sonarrHeaders() {
   const config = loadConfig();
   const { url, apikey } = config.sonarr || {};
   if (!url || !apikey) throw Object.assign(new Error('Sonarr not configured'), { status: 503 });
-  return { baseUrl: url, headers: { 'X-Api-Key': apikey } };
+  return { baseUrl: url, headers: { 'X-Api-Key': apikey }, source: sourceToken('sonarr', url, apikey) };
 }
 
 app.get('/api/sonarr/series', async (req, res) => {
   try {
-    const { baseUrl, headers } = sonarrHeaders();
+    const { baseUrl, headers, source } = sonarrHeaders();
     const r = await axios.get(`${baseUrl}/api/v3/series`, { headers, timeout: 15000 });
-    res.json(r.data);
+    res.set(SOURCE_HEADER, source).json(r.data);
   } catch (e) { res.status(e.response?.status || 503).json({ error: e.message }); }
 });
 
@@ -1705,7 +1735,9 @@ async function fetchQueue({ baseUrl, headers }, includeParams) {
 app.get('/api/sonarr/queue', async (req, res) => {
   const message = 'Sonarr queue unavailable';
   try {
-    const queue = await fetchQueue(sonarrHeaders(), { includeSeries: true, includeEpisode: true });
+    const connection = sonarrHeaders();
+    const { source } = connection;
+    const queue = await fetchQueue(connection, { includeSeries: true, includeEpisode: true });
     if (!queueEnvelopeValid(queue)) return res.status(502).json({ error: message });
     // Deliberate allowlist: no filesystem paths, download client, indexer or overviews.
     const records = queue.records.map(record => {
@@ -1723,7 +1755,7 @@ app.get('/api/sonarr/queue', async (req, res) => {
         } : null,
       };
     });
-    res.json({ page: 1, pageSize: queue.pageSize, totalRecords: queue.totalRecords, records });
+    res.set(SOURCE_HEADER, source).json({ page: 1, pageSize: queue.pageSize, totalRecords: queue.totalRecords, records });
   } catch (error) { sendQueueError(res, error, message); }
 });
 
@@ -1735,27 +1767,27 @@ app.get('/api/sonarr/calendar', async (req, res) => {
   }
   const { startTime, endTime } = window;
   try {
-    const { baseUrl, headers } = sonarrHeaders();
+    const { baseUrl, headers, source } = sonarrHeaders();
     const r = await axios.get(`${baseUrl.replace(/\/$/, '')}/api/v3/calendar`, {
       headers,
       params: { start: new Date(startTime).toISOString(), end: new Date(endTime).toISOString(),
         includeSeries: true, includeEpisodeImages: true, unmonitored: false },
       timeout: 15000,
     });
-    res.json(r.data);
+    res.set(SOURCE_HEADER, source).json(r.data);
   } catch (e) { res.status(e.response?.status || 503).json({ error: e.message }); }
 });
 
 app.get('/api/sonarr/series/:id/episodes', async (req, res) => {
   if (!isUpstreamId(req.params.id)) return invalidId(res);
   try {
-    const { baseUrl, headers } = sonarrHeaders();
+    const { baseUrl, headers, source } = sonarrHeaders();
     const r = await axios.get(`${baseUrl}/api/v3/episode`, {
       headers,
       params: { seriesId: req.params.id, includeImages: true },
       timeout: 15000,
     });
-    res.json(r.data);
+    res.set(SOURCE_HEADER, source).json(r.data);
   } catch (e) { res.status(e.response?.status || 503).json({ error: e.message }); }
 });
 
@@ -1868,21 +1900,21 @@ app.post('/api/sonarr/command', async (req, res) => {
   const command = sonarrCommand(req.body);
   if (!command) return res.status(400).json(COMMAND_REFUSED);
   try {
-    const { baseUrl, headers } = sonarrHeaders();
+    const { baseUrl, headers, source } = sonarrHeaders();
     const r = await axios.post(`${baseUrl}/api/v3/command`, command, {
       headers: { ...headers, 'Content-Type': 'application/json' },
       timeout: 15000,
     });
-    res.json(r.data);
+    res.set(SOURCE_HEADER, source).json(r.data);
   } catch (e) { res.status(e.response?.status || 503).json({ error: e.message }); }
 });
 
 app.get('/api/sonarr/command/:id', async (req, res) => {
   if (!isUpstreamId(req.params.id)) return invalidId(res);
   try {
-    const { baseUrl, headers } = sonarrHeaders();
+    const { baseUrl, headers, source } = sonarrHeaders();
     const r = await axios.get(`${baseUrl}/api/v3/command/${req.params.id}`, { headers, timeout: 10000 });
-    res.json(r.data);
+    res.set(SOURCE_HEADER, source).json(r.data);
   } catch (e) { res.status(e.response?.status || 503).json({ error: e.message }); }
 });
 
@@ -1963,7 +1995,7 @@ app.get('/api/sonarr/release', async (req, res) => {
   if (!termOrAbsent(seriesTitle) || !seasonOrAbsent(season) || !seasonOrAbsent(episode)) return invalidQuery(res);
   try {
     // 1. Ask Sonarr (it queries all its configured indexers)
-    const { baseUrl, headers } = sonarrHeaders();
+    const { baseUrl, headers, source } = sonarrHeaders();
     const sonarrRes = await axios.get(`${baseUrl}/api/v3/release`, {
       headers,
       params: { episodeId },
@@ -1972,11 +2004,11 @@ app.get('/api/sonarr/release', async (req, res) => {
     const sonarrResults = (sonarrRes.data || []).map(r => ({ ...r, _source: 'sonarr' }));
 
     if (sonarrResults.length > 0) {
-      return res.json(sonarrResults);
+      return res.set(SOURCE_HEADER, source).json(sonarrResults);
     }
 
     // 2. Fallback: direct NZBHydra search if Sonarr found nothing
-    if (!seriesTitle) return res.json([]);
+    if (!seriesTitle) return res.set(SOURCE_HEADER, source).json([]);
     const sn = String(season || '').padStart(2, '0');
     const ep = String(episode || '').padStart(2, '0');
     res.json(await hydraDirectSearch(`${seriesTitle} S${sn}E${ep}`));
@@ -1988,12 +2020,12 @@ app.post('/api/sonarr/release', async (req, res) => {
   const grab = releaseGrab(req.body, ['seriesId', 'episodeId']);
   if (!grab) return invalidRelease(res);
   try {
-    const { baseUrl, headers } = sonarrHeaders();
+    const { baseUrl, headers, source } = sonarrHeaders();
     const r = await axios.post(`${baseUrl}/api/v3/release`, grab, {
       headers: { ...headers, 'Content-Type': 'application/json' },
       timeout: 15000,
     });
-    res.json(r.data);
+    res.set(SOURCE_HEADER, source).json(r.data);
   } catch (e) { res.status(e.response?.status || 503).json({ error: e.message }); }
 });
 
@@ -2001,9 +2033,10 @@ app.post('/api/sonarr/release', async (req, res) => {
 app.delete('/api/sonarr/episodefile/:id', async (req, res) => {
   if (!isUpstreamId(req.params.id)) return invalidId(res);
   try {
-    const { baseUrl, headers } = sonarrHeaders();
+    const { baseUrl, headers, source } = sonarrHeaders();
+    if (sourceRefused(req, res, 'sonarr', source)) return;
     await axios.delete(`${baseUrl}/api/v3/episodefile/${req.params.id}`, { headers, timeout: 15000 });
-    res.json({ success: true });
+    res.set(SOURCE_HEADER, source).json({ success: true });
   } catch (e) {
     const msg = e.response?.data?.message || e.response?.data || e.message;
     res.status(e.response?.status || 503).json({ error: String(msg) });
@@ -2015,39 +2048,40 @@ app.put('/api/sonarr/episode/monitor', async (req, res) => {
   const change = monitorChange(req.body, 'episodeIds');
   if (!change) return invalidMonitor(res);
   try {
-    const { baseUrl, headers } = sonarrHeaders();
+    const { baseUrl, headers, source } = sonarrHeaders();
+    if (sourceRefused(req, res, 'sonarr', source)) return;
     const r = await axios.put(`${baseUrl}/api/v3/episode/monitor`, change, {
       headers: { ...headers, 'Content-Type': 'application/json' },
       timeout: 15000,
     });
-    res.json(r.data);
+    res.set(SOURCE_HEADER, source).json(r.data);
   } catch (e) { res.status(e.response?.status || 503).json({ error: e.message }); }
 });
 
 app.get('/api/sonarr/lookup', async (req, res) => {
   if (!singleOrAbsent(req.query.term) || !termOrAbsent(req.query.term)) return invalidQuery(res);
   try {
-    const { baseUrl, headers } = sonarrHeaders();
+    const { baseUrl, headers, source } = sonarrHeaders();
     const r = await axios.get(`${baseUrl}/api/v3/series/lookup`, {
       headers, params: { term: req.query.term }, timeout: 15000,
     });
-    res.json(r.data);
+    res.set(SOURCE_HEADER, source).json(r.data);
   } catch (e) { res.status(e.response?.status || 503).json({ error: e.message }); }
 });
 
 app.get('/api/sonarr/qualityprofiles', async (req, res) => {
   try {
-    const { baseUrl, headers } = sonarrHeaders();
+    const { baseUrl, headers, source } = sonarrHeaders();
     const r = await axios.get(`${baseUrl}/api/v3/qualityprofile`, { headers, timeout: 10000 });
-    res.json(r.data);
+    res.set(SOURCE_HEADER, source).json(r.data);
   } catch (e) { res.status(e.response?.status || 503).json({ error: e.message }); }
 });
 
 app.get('/api/sonarr/rootfolders', async (req, res) => {
   try {
-    const { baseUrl, headers } = sonarrHeaders();
+    const { baseUrl, headers, source } = sonarrHeaders();
     const r = await axios.get(`${baseUrl}/api/v3/rootfolder`, { headers, timeout: 10000 });
-    res.json(r.data);
+    res.set(SOURCE_HEADER, source).json(r.data);
   } catch (e) { res.status(e.response?.status || 503).json({ error: e.message }); }
 });
 
@@ -2055,12 +2089,12 @@ app.post('/api/sonarr/series', async (req, res) => {
   const add = seriesAdd(req.body);
   if (!add) return invalidAdd(res);
   try {
-    const { baseUrl, headers } = sonarrHeaders();
+    const { baseUrl, headers, source } = sonarrHeaders();
     const r = await axios.post(`${baseUrl}/api/v3/series`, add, {
       headers: { ...headers, 'Content-Type': 'application/json' },
       timeout: 15000,
     });
-    res.json(r.data);
+    res.set(SOURCE_HEADER, source).json(r.data);
   } catch (e) {
     const msg = e.response?.data?.message || e.response?.data?.[0]?.errorMessage || e.message;
     res.status(e.response?.status || 503).json({ error: msg });
@@ -2072,11 +2106,12 @@ app.put('/api/sonarr/series/:id', async (req, res) => {
   if (!isUpstreamId(req.params.id) || typeof req.body.monitored !== 'boolean')
     return res.status(400).json({ error: 'A numeric series id and boolean monitored are required' });
   try {
-    const { baseUrl, headers } = sonarrHeaders();
+    const { baseUrl, headers, source } = sonarrHeaders();
+    if (sourceRefused(req, res, 'sonarr', source)) return;
     const url = `${baseUrl.replace(/\/+$/, '')}/api/v3/series/${req.params.id}`;
     const current = await axios.get(url, { headers, timeout: 15000 });
     const updated = await axios.put(url, { ...current.data, monitored: req.body.monitored }, { headers, timeout: 15000 });
-    res.json(updated.data);
+    res.set(SOURCE_HEADER, source).json(updated.data);
   } catch (e) { res.status(e.response?.status || 503).json({ error: e.response?.data?.message || e.message }); }
 });
 
@@ -2091,7 +2126,8 @@ app.put('/api/sonarr/series/:id/season/:season', async (req, res) => {
   const seasonNumber = Number(season);
   let flagSet = false;
   try {
-    const { baseUrl, headers } = sonarrHeaders();
+    const { baseUrl, headers, source } = sonarrHeaders();
+    if (sourceRefused(req, res, 'sonarr', source)) return;
     const base = baseUrl.replace(/\/+$/, '');
     const url = `${base}/api/v3/series/${id}`;
     const current = await axios.get(url, { headers, timeout: 15000 });
@@ -2108,7 +2144,7 @@ app.put('/api/sonarr/series/:id/season/:season', async (req, res) => {
     if (episodeIds.length) {
       await axios.put(`${base}/api/v3/episode/monitor`, { episodeIds, monitored }, { headers: { ...headers, 'Content-Type': 'application/json' }, timeout: 15000 });
     }
-    res.json({ success: true, monitored });
+    res.set(SOURCE_HEADER, source).json({ success: true, monitored });
   } catch (e) {
     const message = e.response?.data?.message || e.message;
     res.status(e.response?.status || 503).json({
@@ -2138,7 +2174,8 @@ app.put('/api/sonarr/series/:id/seasons', async (req, res) => {
   const want = seasonNumber => (hasFrom ? seasonNumber >= from : monitored);
   let flagsSet = false;
   try {
-    const { baseUrl, headers } = sonarrHeaders();
+    const { baseUrl, headers, source } = sonarrHeaders();
+    if (sourceRefused(req, res, 'sonarr', source)) return;
     const base = baseUrl.replace(/\/+$/, '');
     const url = `${base}/api/v3/series/${id}`;
     const current = await axios.get(url, { headers, timeout: 15000 });
@@ -2165,7 +2202,7 @@ app.put('/api/sonarr/series/:id/seasons', async (req, res) => {
         await axios.put(`${base}/api/v3/episode/monitor`, { episodeIds, monitored: target }, { headers: { ...headers, 'Content-Type': 'application/json' }, timeout: 15000 });
       }
     }
-    res.json({ success: true, monitored, seasons: main.length, ...(hasFrom ? { fromSeason: from } : {}) });
+    res.set(SOURCE_HEADER, source).json({ success: true, monitored, seasons: main.length, ...(hasFrom ? { fromSeason: from } : {}) });
   } catch (e) {
     const message = e.response?.data?.message || e.message;
     const done = hasFrom ? `Season ${from} on was set to monitored and the earlier seasons to unmonitored`
@@ -2177,14 +2214,15 @@ app.put('/api/sonarr/series/:id/seasons', async (req, res) => {
 app.delete('/api/sonarr/series/:id', async (req, res) => {
   if (!isUpstreamId(req.params.id)) return invalidId(res);
   try {
-    const { baseUrl, headers } = sonarrHeaders();
+    const { baseUrl, headers, source } = sonarrHeaders();
+    if (sourceRefused(req, res, 'sonarr', source)) return;
     const deleteFiles = req.query.deleteFiles === 'true';
     await axios.delete(`${baseUrl}/api/v3/series/${req.params.id}`, {
       headers,
       params: { deleteFiles, addImportListExclusion: false },
       timeout: 15000,
     });
-    res.json({ success: true });
+    res.set(SOURCE_HEADER, source).json({ success: true });
   } catch (e) {
     const msg = e.response?.data?.message || e.message;
     res.status(e.response?.status || 503).json({ error: String(msg) });
@@ -2197,21 +2235,23 @@ function radarrHeaders() {
   const config = loadConfig();
   const { url, apikey } = config.radarr || {};
   if (!url || !apikey) throw Object.assign(new Error('Radarr not configured'), { status: 503 });
-  return { baseUrl: url, headers: { 'X-Api-Key': apikey } };
+  return { baseUrl: url, headers: { 'X-Api-Key': apikey }, source: sourceToken('radarr', url, apikey) };
 }
 
 app.get('/api/radarr/movies', async (req, res) => {
   try {
-    const { baseUrl, headers } = radarrHeaders();
+    const { baseUrl, headers, source } = radarrHeaders();
     const r = await axios.get(`${baseUrl}/api/v3/movie`, { headers, timeout: 15000 });
-    res.json(r.data);
+    res.set(SOURCE_HEADER, source).json(r.data);
   } catch (e) { res.status(e.response?.status || 503).json({ error: e.message }); }
 });
 
 app.get('/api/radarr/queue', async (req, res) => {
   const message = 'Radarr queue unavailable';
   try {
-    const queue = await fetchQueue(radarrHeaders(), { includeMovie: true });
+    const connection = radarrHeaders();
+    const { source } = connection;
+    const queue = await fetchQueue(connection, { includeMovie: true });
     if (!queueEnvelopeValid(queue)) return res.status(502).json({ error: message });
     // Deliberate allowlist: no filesystem paths, download client, indexer or overviews.
     const records = queue.records.map(record => {
@@ -2224,7 +2264,7 @@ app.get('/api/radarr/queue', async (req, res) => {
         } : null,
       };
     });
-    res.json({ page: 1, pageSize: queue.pageSize, totalRecords: queue.totalRecords, records });
+    res.set(SOURCE_HEADER, source).json({ page: 1, pageSize: queue.pageSize, totalRecords: queue.totalRecords, records });
   } catch (error) { sendQueueError(res, error, message); }
 });
 
@@ -2241,7 +2281,7 @@ app.get('/api/radarr/calendar', async (req, res) => {
   const { startTime, endTime } = window;
   const message = 'Radarr calendar unavailable';
   try {
-    const { baseUrl, headers } = radarrHeaders();
+    const { baseUrl, headers, source } = radarrHeaders();
     const response = await axios.get(`${baseUrl.replace(/\/+$/, '')}/api/v3/calendar`, {
       headers,
       params: { start: new Date(startTime).toISOString(), end: new Date(endTime).toISOString(), unmonitored: false },
@@ -2272,7 +2312,7 @@ app.get('/api/radarr/calendar', async (req, res) => {
         images: pickPosterFanart(movie.images),
       });
     }
-    res.json(movies);
+    res.set(SOURCE_HEADER, source).json(movies);
   } catch (error) { sendQueueError(res, error, message); }
 });
 
@@ -2287,7 +2327,7 @@ app.get('/api/radarr/history/recent-imports', async (req, res) => {
   const page = Number(pageText);
   const pageSize = 20;
   try {
-    const { baseUrl, headers } = radarrHeaders();
+    const { baseUrl, headers, source } = radarrHeaders();
     const response = await axios.get(`${baseUrl.replace(/\/+$/, '')}/api/v3/history`, {
       headers,
       params: { page, pageSize, eventType: 3, includeMovie: true, sortKey: 'date', sortDirection: 'descending' },
@@ -2320,7 +2360,7 @@ app.get('/api/radarr/history/recent-imports', async (req, res) => {
         } : null,
       };
     });
-    res.json({ page, pageSize: history.pageSize, totalRecords: history.totalRecords, records });
+    res.set(SOURCE_HEADER, source).json({ page, pageSize: history.pageSize, totalRecords: history.totalRecords, records });
   } catch (error) {
     // Never expose an axios error/config, upstream paths or authentication material.
     const code = error.response?.status;
@@ -2330,16 +2370,71 @@ app.get('/api/radarr/history/recent-imports', async (req, res) => {
   }
 });
 
+// The Sonarr twin of the route above (D215), for the app's Recently Downloaded widget: the same bounds and checks,
+// with the series and the episode embedded. Sonarr's history takes the same numeric eventType=3.
+app.get('/api/sonarr/history/recent-imports', async (req, res) => {
+  const pageText = req.query.page ?? '1';
+  if (typeof pageText !== 'string' || !/^[1-3]$/.test(pageText)) {
+    return res.status(400).json({ error: 'page must be an integer from 1 to 3' });
+  }
+  const page = Number(pageText);
+  const pageSize = 20;
+  const unavailable = { error: 'Recent episode imports unavailable' };
+  try {
+    const { baseUrl, headers, source } = sonarrHeaders();
+    const response = await axios.get(`${baseUrl.replace(/\/+$/, '')}/api/v3/history`, {
+      headers,
+      params: { page, pageSize, eventType: 3, includeSeries: true, includeEpisode: true, sortKey: 'date', sortDirection: 'descending' },
+      timeout: 10000,
+      maxContentLength: 512 * 1024,
+      maxRedirects: 0,
+      responseType: 'json',
+      transitional: { silentJSONParsing: false },
+    });
+    const history = response.data;
+    if (history?.page !== page || !Number.isSafeInteger(history.pageSize) ||
+        history.pageSize < 1 || history.pageSize > pageSize ||
+        !Number.isSafeInteger(history.totalRecords) || history.totalRecords < 0 ||
+        !Array.isArray(history.records) || history.records.length > history.pageSize ||
+        history.totalRecords < history.records.length ||
+        (history.records.length === 0 && history.totalRecords > (page - 1) * history.pageSize)) {
+      return res.status(502).json(unavailable);
+    }
+    // Deliberate allowlist: no filesystem paths, release metadata, overviews or download ids.
+    const records = history.records.map(record => {
+      const { episode, series } = record;
+      return {
+        episodeId: record.episodeId, seriesId: record.seriesId, date: record.date, eventType: record.eventType,
+        episode: episode ? {
+          id: episode.id, seriesId: episode.seriesId, seasonNumber: episode.seasonNumber, episodeNumber: episode.episodeNumber,
+          title: episode.title, hasFile: episode.hasFile, episodeFileId: episode.episodeFileId,
+        } : null,
+        series: series ? {
+          id: series.id, title: series.title,
+          images: Array.isArray(series.images) ? series.images.filter(image => image?.coverType === 'poster').slice(0, 1)
+            .map(image => ({ coverType: image.coverType, url: image.url, remoteUrl: image.remoteUrl })) : [],
+        } : null,
+      };
+    });
+    res.set(SOURCE_HEADER, source).json({ page, pageSize: history.pageSize, totalRecords: history.totalRecords, records });
+  } catch (error) {
+    // Never expose an axios error/config, upstream paths or authentication material.
+    const code = error.response?.status;
+    // A 404 from Sonarr is an upstream failure, not a missing ArrView route.
+    res.status(code === 404 ? 502 : (code >= 400 && code <= 599 ? code : 503)).json(unavailable);
+  }
+});
+
 app.post('/api/radarr/command', async (req, res) => {
   const command = radarrCommand(req.body);
   if (!command) return res.status(400).json(COMMAND_REFUSED);
   try {
-    const { baseUrl, headers } = radarrHeaders();
+    const { baseUrl, headers, source } = radarrHeaders();
     const r = await axios.post(`${baseUrl}/api/v3/command`, command, {
       headers: { ...headers, 'Content-Type': 'application/json' },
       timeout: 15000,
     });
-    res.json(r.data);
+    res.set(SOURCE_HEADER, source).json(r.data);
   } catch (e) { res.status(e.response?.status || 503).json({ error: e.message }); }
 });
 
@@ -2351,7 +2446,7 @@ app.get('/api/radarr/release', async (req, res) => {
   if (![title, year].every(singleOrAbsent)) return invalidQuery(res);
   if (!termOrAbsent(title) || !yearOrAbsent(year)) return invalidQuery(res);
   try {
-    const { baseUrl, headers } = radarrHeaders();
+    const { baseUrl, headers, source } = radarrHeaders();
     const radarrRes = await axios.get(`${baseUrl}/api/v3/release`, {
       headers,
       params: { movieId },
@@ -2360,10 +2455,10 @@ app.get('/api/radarr/release', async (req, res) => {
     const radarrResults = (radarrRes.data || []).map(r => ({ ...r, _source: 'radarr' }));
 
     if (radarrResults.length > 0) {
-      return res.json(radarrResults);
+      return res.set(SOURCE_HEADER, source).json(radarrResults);
     }
 
-    if (!title) return res.json([]);
+    if (!title) return res.set(SOURCE_HEADER, source).json([]);
     res.json(await hydraDirectSearch(year ? `${title} ${year}` : title));
   } catch (e) { res.status(e.response?.status || 503).json({ error: e.message }); }
 });
@@ -2373,12 +2468,12 @@ app.post('/api/radarr/release', async (req, res) => {
   const grab = releaseGrab(req.body, ['movieId']);
   if (!grab) return invalidRelease(res);
   try {
-    const { baseUrl, headers } = radarrHeaders();
+    const { baseUrl, headers, source } = radarrHeaders();
     const r = await axios.post(`${baseUrl}/api/v3/release`, grab, {
       headers: { ...headers, 'Content-Type': 'application/json' },
       timeout: 15000,
     });
-    res.json(r.data);
+    res.set(SOURCE_HEADER, source).json(r.data);
   } catch (e) { res.status(e.response?.status || 503).json({ error: e.message }); }
 });
 
@@ -2386,9 +2481,10 @@ app.post('/api/radarr/release', async (req, res) => {
 app.delete('/api/radarr/moviefile/:id', async (req, res) => {
   if (!isUpstreamId(req.params.id)) return invalidId(res);
   try {
-    const { baseUrl, headers } = radarrHeaders();
+    const { baseUrl, headers, source } = radarrHeaders();
+    if (sourceRefused(req, res, 'radarr', source)) return;
     await axios.delete(`${baseUrl}/api/v3/moviefile/${req.params.id}`, { headers, timeout: 15000 });
-    res.json({ success: true });
+    res.set(SOURCE_HEADER, source).json({ success: true });
   } catch (e) {
     const msg = e.response?.data?.message || e.response?.data || e.message;
     res.status(e.response?.status || 503).json({ error: String(msg) });
@@ -2401,14 +2497,15 @@ app.delete('/api/radarr/moviefile/:id', async (req, res) => {
 app.delete('/api/radarr/movie/:id', async (req, res) => {
   if (!isUpstreamId(req.params.id)) return res.status(400).json({ error: 'Invalid movie id' });
   try {
-    const { baseUrl, headers } = radarrHeaders();
+    const { baseUrl, headers, source } = radarrHeaders();
+    if (sourceRefused(req, res, 'radarr', source)) return;
     const deleteFiles = req.query.deleteFiles === 'true';
     await axios.delete(`${baseUrl.replace(/\/+$/, '')}/api/v3/movie/${req.params.id}`, {
       headers,
       params: { deleteFiles, addImportExclusion: false },
       timeout: 15000,
     });
-    res.json({ success: true });
+    res.set(SOURCE_HEADER, source).json({ success: true });
   } catch (e) {
     const msg = e.response?.data?.message || e.message;
     res.status(e.response?.status || 503).json({ error: String(msg) });
@@ -2420,39 +2517,40 @@ app.put('/api/radarr/movie/monitor', async (req, res) => {
   const change = monitorChange(req.body, 'movieIds');
   if (!change) return invalidMonitor(res);
   try {
-    const { baseUrl, headers } = radarrHeaders();
+    const { baseUrl, headers, source } = radarrHeaders();
+    if (sourceRefused(req, res, 'radarr', source)) return;
     const r = await axios.put(`${baseUrl}/api/v3/movie/editor`, change, {
       headers: { ...headers, 'Content-Type': 'application/json' },
       timeout: 15000,
     });
-    res.json(r.data);
+    res.set(SOURCE_HEADER, source).json(r.data);
   } catch (e) { res.status(e.response?.status || 503).json({ error: e.message }); }
 });
 
 app.get('/api/radarr/lookup', async (req, res) => {
   if (!singleOrAbsent(req.query.term) || !termOrAbsent(req.query.term)) return invalidQuery(res);
   try {
-    const { baseUrl, headers } = radarrHeaders();
+    const { baseUrl, headers, source } = radarrHeaders();
     const r = await axios.get(`${baseUrl}/api/v3/movie/lookup`, {
       headers, params: { term: req.query.term }, timeout: 15000,
     });
-    res.json(r.data);
+    res.set(SOURCE_HEADER, source).json(r.data);
   } catch (e) { res.status(e.response?.status || 503).json({ error: e.message }); }
 });
 
 app.get('/api/radarr/qualityprofiles', async (req, res) => {
   try {
-    const { baseUrl, headers } = radarrHeaders();
+    const { baseUrl, headers, source } = radarrHeaders();
     const r = await axios.get(`${baseUrl}/api/v3/qualityprofile`, { headers, timeout: 10000 });
-    res.json(r.data);
+    res.set(SOURCE_HEADER, source).json(r.data);
   } catch (e) { res.status(e.response?.status || 503).json({ error: e.message }); }
 });
 
 app.get('/api/radarr/rootfolders', async (req, res) => {
   try {
-    const { baseUrl, headers } = radarrHeaders();
+    const { baseUrl, headers, source } = radarrHeaders();
     const r = await axios.get(`${baseUrl}/api/v3/rootfolder`, { headers, timeout: 10000 });
-    res.json(r.data);
+    res.set(SOURCE_HEADER, source).json(r.data);
   } catch (e) { res.status(e.response?.status || 503).json({ error: e.message }); }
 });
 
@@ -2460,12 +2558,12 @@ app.post('/api/radarr/movie', async (req, res) => {
   const add = movieAdd(req.body);
   if (!add) return invalidAdd(res);
   try {
-    const { baseUrl, headers } = radarrHeaders();
+    const { baseUrl, headers, source } = radarrHeaders();
     const r = await axios.post(`${baseUrl}/api/v3/movie`, add, {
       headers: { ...headers, 'Content-Type': 'application/json' },
       timeout: 15000,
     });
-    res.json(r.data);
+    res.set(SOURCE_HEADER, source).json(r.data);
   } catch (e) {
     const msg = e.response?.data?.message || e.response?.data?.[0]?.errorMessage || e.message;
     res.status(e.response?.status || 503).json({ error: msg });
